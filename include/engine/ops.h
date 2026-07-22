@@ -7,9 +7,19 @@
 
 namespace engine {
 
-// Dot product of two length-n float vectors. The inner loop of every matvec
-// (Section 12). Accumulation order is fixed (ADR-019) for reproducibility.
+// Naive sequential dot (kept as a simple, obviously-correct reference).
 float dot_scalar(const float* a, const float* b, int64_t n);
+
+// The engine's canonical dot product (Section 12). Uses 8 fused-multiply-add
+// lanes combined in a FIXED order (ADR-019). The scalar and AVX2 implementations
+// share this exact structure, so they are bit-identical -- the SIMD==scalar gate
+// (Phase 6). `dot` dispatches to AVX2 when the CPU supports it (ADR-008).
+float dot_ref(const float* a, const float* b, int64_t n);   // canonical scalar
+float dot_avx2(const float* a, const float* b, int64_t n);  // AVX2 (own TU)
+float dot(const float* a, const float* b, int64_t n);       // runtime dispatch
+
+// Runtime CPU feature detection (ADR-008). Cached; safe on pre-AVX2 chips.
+bool cpu_has_avx2();
 
 // y[o] = dot(W[o,:], x), for o in [0, out). W is [out, in] row-major,
 // output-contiguous (ADR-011) -- each row streams linearly. This is GEMV, the

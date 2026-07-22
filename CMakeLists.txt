@@ -30,6 +30,7 @@ endif()
 # --- The engine core library (no I/O policy; ADR-016). Grows per phase. ---
 add_library(engine_core
   src/ops.cpp
+  src/ops_avx2.cpp
   src/result.cpp
   src/loader.cpp
   src/forward.cpp
@@ -42,6 +43,14 @@ add_library(engine_core
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
 
+# The AVX2 kernel is the ONLY unit built with AVX2 codegen (ADR-008); the rest
+# stays generic so the binary runs on pre-AVX2 CPUs (runtime dispatch decides).
+if(MSVC)
+  set_source_files_properties(src/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+else()
+  set_source_files_properties(src/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+endif()
+
 # --- Tests (no external framework; ADR-017) ---
 enable_testing()
 add_executable(unit_tests
@@ -53,6 +62,7 @@ add_executable(unit_tests
   tests/test_tokenizer.cpp
   tests/test_generation.cpp
   tests/test_threads.cpp
+  tests/test_simd.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)

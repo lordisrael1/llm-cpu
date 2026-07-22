@@ -85,7 +85,7 @@ void Runtime::mv(const float* W, const float* x, float* y, int64_t out,
                  int64_t in) {
     if (pool_) {
         pool_->parallel_for(out, [&](int64_t b, int64_t e) {
-            for (int64_t o = b; o < e; ++o) y[o] = dot_scalar(W + o * in, x, in);
+            for (int64_t o = b; o < e; ++o) y[o] = dot(W + o * in, x, in);
         });
     } else {
         matvec(W, x, y, out, in);
@@ -146,7 +146,7 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
             const float* qh = &q_[h * hd];
             for (uint32_t s = 0; s <= position; ++s) {
                 const float* ks = kv_->k_row(L, s) + kvh * hd;
-                scores_[s] = dot_scalar(qh, ks, hd) * scale;
+                scores_[s] = dot(qh, ks, hd) * scale;
             }
             softmax_inplace(scores_.data(), static_cast<int64_t>(position) + 1);
             float* outp = &attn_[h * hd];
