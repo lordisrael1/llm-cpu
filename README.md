@@ -148,6 +148,29 @@ the paper does not publish. This engine decodes one token per call on CPU, so
 what carries over is the architecture, algorithms, and correctness, **not** the
 throughput (hence SuperSpec is slower here). The paper flags this gap itself.
 
+## Initial-Key Cache (selective KV, bounded long-context memory)
+
+Adapted from **Z. Tang, Z. He, J. Shen, Y. Hu, L. Zhou, Y. Nie, Y. Wang,
+"Initial-Key Cache," IEEE IJCNN 2025** (DOI 10.1109/IJCNN64981.2025.11228214,
+National University of Defense Technology).
+
+Instead of caching every token's KV, keep three groups — **initial** (attention
+sinks), **recent** (local context), and the **top-k important middle** tokens by
+"Score Sum" (a rolling sum of the last few attention rows, reusing softmax
+weights already computed, so zero extra transformer FLOPs) — and evict + compact
+the rest when the cache exceeds a budget. This gives **long context with bounded
+KV memory**.
+
+```bat
+:: cap the live KV cache at 256 slots regardless of sequence length
+llm --model model.gguf --prompt "..." --n 2000 --kv-budget 256 --kv-recent 128
+```
+
+Correctness: with `--kv-budget >= ctx` (or a budget larger than the run) the
+policy falls back to / matches **full attention** exactly — verified against the
+reference greedy output. Note: this engine uses **global** eviction across layers;
+the paper specifies per-layer scores (a documented simplification).
+
 ## Layout
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core library in `src/` +

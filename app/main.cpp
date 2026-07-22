@@ -73,6 +73,11 @@ void print_usage() {
         "  --seed N           RNG seed. Default: 0\n"
         "  --spec PATH        Draft model for SuperSpec speculative decoding\n"
         "                     (repeatable; enables multi-drafter). Greedy verify.\n"
+        "  --kv-budget N      Initial-Key Cache: cap live KV slots at N (0=off,\n"
+        "                     full attention). Bounded memory for long context.\n"
+        "  --kv-initial N     Protected initial (sink) tokens. Default: 4\n"
+        "  --kv-recent N      Protected recent tokens. Default: 64\n"
+        "  --kv-window N      Score Sum window. Default: 3\n"
         "  --no-color         Disable color in status messages.\n"
         "  --help             Show this help.\n");
 }
@@ -82,6 +87,8 @@ struct Args {
     uint32_t n = 128, ctx = 0, threads = 0, seed = 0, top_k = 0;
     float temp = 0.0f, top_p = 1.0f, min_p = 0.0f;
     std::vector<std::string> spec_drafts;
+    uint32_t kv_budget = 0;   // 0 = full attention; >0 enables Initial-Key Cache
+    uint32_t kv_initial = 4, kv_recent = 64, kv_window = 3;
     bool no_color = false, help = false;
 };
 
@@ -101,6 +108,10 @@ Result<Args> parse_args(int argc, char** argv) {
         else if (f == "--tokenizer") { if (!(v = need(i))) return usage_error("--tokenizer needs a value"); a.tokenizer = v; }
         else if (f == "--prompt") { if (!(v = need(i))) return usage_error("--prompt needs a value"); a.prompt = v; }
         else if (f == "--spec") { if (!(v = need(i))) return usage_error("--spec needs a value"); a.spec_drafts.push_back(v); }
+        else if (f == "--kv-budget") { if (!(v = need(i))) return usage_error("--kv-budget needs a value"); a.kv_budget = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--kv-initial") { if (!(v = need(i))) return usage_error("--kv-initial needs a value"); a.kv_initial = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--kv-recent") { if (!(v = need(i))) return usage_error("--kv-recent needs a value"); a.kv_recent = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--kv-window") { if (!(v = need(i))) return usage_error("--kv-window needs a value"); a.kv_window = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (f == "--n") { if (!(v = need(i))) return usage_error("--n needs a value"); a.n = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (f == "--ctx") { if (!(v = need(i))) return usage_error("--ctx needs a value"); a.ctx = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (f == "--threads") { if (!(v = need(i))) return usage_error("--threads needs a value"); a.threads = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
@@ -228,8 +239,20 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(m.accepted));
     } else {
         // ---- Plain autoregressive generation ----
-        auto rt = Runtime::create(model, ctx, threads);
+        KVSelectConfig sel;
+        if (args.kv_budget > 0) {
+            sel.enabled = true;
+            sel.budget = args.kv_budget;
+            sel.initial = args.kv_initial;
+            sel.recent = args.kv_recent;
+            sel.score_window = args.kv_window;
+        }
+        auto rt = Runtime::create(model, ctx, threads, sel);
         if (!rt) return fail(rt.error());
+        if (args.kv_budget > 0)
+            std::fprintf(stderr, "kv: Initial-Key Cache %s (budget=%u initial=%u recent=%u window=%u)\n",
+                         rt.value().kv_select_active() ? "active" : "fallback(full)",
+                         sel.budget, sel.initial, sel.recent, sel.score_window);
         SamplerConfig sc;
         sc.greedy = (args.temp <= 0.0f);
         sc.temperature = args.temp;

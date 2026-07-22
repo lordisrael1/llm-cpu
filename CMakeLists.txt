@@ -97,6 +97,7 @@ add_executable(unit_tests
   tests/test_gguf.cpp
   tests/test_speculative.cpp
   tests/test_sanitize.cpp
+  tests/test_kvselect.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)

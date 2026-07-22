@@ -4,8 +4,10 @@
 // (Section 23): pos advances exactly once per accepted token.
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace engine {
@@ -41,6 +43,16 @@ public:
     void reset() {
         std::fill(k_.begin(), k_.end(), 0.0f);
         std::fill(v_.begin(), v_.end(), 0.0f);
+    }
+
+    // Move a token's K/V from slot `src` to slot `dst` within a layer, for KV
+    // compaction after eviction (Initial-Key Cache, ADR-008). Copies the whole
+    // kv_dim row for both K and V.
+    void copy_slot(uint32_t layer, uint32_t dst, uint32_t src) {
+        assert(layer < n_layers_ && dst < context_ && src < context_);
+        if (dst == src) return;
+        std::memcpy(k_row(layer, dst), k_row(layer, src), sizeof(float) * kv_dim_);
+        std::memcpy(v_row(layer, dst), v_row(layer, src), sizeof(float) * kv_dim_);
     }
 
     // Total bytes held (both K and V), for the memory preflight (ADR-023).
