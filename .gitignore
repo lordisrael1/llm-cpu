@@ -1,0 +1,6 @@
+/build/
+/models/
+*.bin
+*.gguf
+__pycache__/
+*.pyc

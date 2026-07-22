@@ -1,0 +1,44 @@
+// Tensor: a non-owning view over a block of memory plus shape/type metadata
+// (Section 11). Weights are views into the mmapped file; activations are views
+// into the preallocated arena. A Tensor never owns or frees its data.
+#pragma once
+
+#include <cstdint>
+
+namespace engine {
+
+enum class DType {
+    F32,    // float32 activations (ADR-005) and unquantized weights
+    Q8_0,   // 8-bit block-quantized weights (Phase 7)
+    Q4_0,   // 4-bit block-quantized weights (Phase 7)
+};
+
+// Bytes per element for the dense float type. Quantized types are block-packed
+// and sized by the loader, not by this helper.
+inline int dtype_size(DType t) {
+    switch (t) {
+        case DType::F32: return 4;
+        default:         return 0;  // block types: size computed from block layout
+    }
+}
+
+// Up to 4 dimensions, row-major, output-contiguous for weight matrices
+// (ADR-011). Shape uses index 0 as the outermost (slowest-varying) dim.
+struct Tensor {
+    const float* data = nullptr;   // non-owning; points into mmap or arena
+    DType type = DType::F32;
+    int ndim = 0;
+    int64_t shape[4] = {0, 0, 0, 0};
+
+    int64_t numel() const {
+        int64_t n = 1;
+        for (int i = 0; i < ndim; ++i) n *= shape[i];
+        return n;
+    }
+
+    // Row length for a 2-D [rows, cols] weight matrix.
+    int64_t cols() const { return ndim >= 2 ? shape[ndim - 1] : shape[0]; }
+    int64_t rows() const { return ndim >= 2 ? shape[0] : 1; }
+};
+
+}  // namespace engine

@@ -1,0 +1,51 @@
+cmake_minimum_required(VERSION 3.20)
+project(llm_engine LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+option(ENABLE_ASAN "Build with AddressSanitizer (ADR-021)" OFF)
+
+# --- Shared strictness flags (ADR-021: /W4 /permissive-, warnings-as-errors) ---
+add_library(engine_flags INTERFACE)
+if(MSVC)
+  target_compile_options(engine_flags INTERFACE /W4 /permissive- /WX /EHsc /utf-8)
+  if(ENABLE_ASAN)
+    target_compile_options(engine_flags INTERFACE /fsanitize=address)
+    target_compile_definitions(engine_flags INTERFACE _DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
+  endif()
+else()
+  target_compile_options(engine_flags INTERFACE -Wall -Wextra -Werror)
+  if(ENABLE_ASAN)
+    target_compile_options(engine_flags INTERFACE -fsanitize=address -fno-omit-frame-pointer)
+    target_link_options(engine_flags INTERFACE -fsanitize=address)
+  endif()
+endif()
+
+# --- The engine core library (no I/O policy; ADR-016). Grows per phase. ---
+add_library(engine_core
+  src/ops.cpp
+  src/result.cpp
+  src/loader.cpp
+  src/forward.cpp
+)
+target_include_directories(engine_core PUBLIC include)
+target_link_libraries(engine_core PUBLIC engine_flags)
+
+# --- Tests (no external framework; ADR-017) ---
+enable_testing()
+add_executable(unit_tests
+  tests/main.cpp
+  tests/test_ops.cpp
+  tests/test_result.cpp
+  tests/test_loader.cpp
+  tests/test_forward.cpp
+)
+target_link_libraries(unit_tests PRIVATE engine_core)
+target_compile_definitions(unit_tests PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models")
+add_test(NAME unit COMMAND unit_tests)
