@@ -9,6 +9,28 @@ This repo implements Phases 0–9 of *The LLM Inference Engine Bible v2* (see
 extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
 **SuperSpec** multi-drafter speculative decoding.
 
+## Windows quick start (no build needed)
+
+1. Download `llm-cpu-windows-x64.zip` from
+   [Releases](https://github.com/lordisrael1/llm-cpu/releases) and extract it.
+   (Verify with the `.sha256` file if you like.)
+2. Download a supported Llama-family **GGUF** model separately — models are
+   multi-gigabyte files with their own licenses and are never bundled. E.g.
+   `Llama-3.2-1B-Instruct-Q4_0.gguf` from Hugging Face.
+3. Run:
+
+```powershell
+.\llm.exe --model .\Llama-3.2-1B-Instruct-Q4_0.gguf --chat `
+  --prompt "Explain what a KV cache is." --n 128
+```
+
+| Supported today | Not yet supported |
+|---|---|
+| Windows x64 (binary release) | macOS / Linux release binaries |
+| Llama-family GGUF (Llama 3.x incl. tied embeddings) | Qwen, Mistral, Gemma, Phi architectures |
+| F32, F16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q6_K tensors | Q4_K / Q5_K and other K-quants |
+| Text generation + Llama-3 chat template | Vision, embeddings, batched serving |
+
 ## What's implemented
 
 - **Llama-family architecture**: RMSNorm, RoPE (half-split), grouped-query
@@ -43,6 +65,7 @@ python tools\dump_reference.py
 python tools\export_tokenizer.py
 python tools\export_quantized.py
 python tools\export_gguf.py
+python tools\export_q6k_test.py
 
 :: build (Release) and run tests
 tools\build.cmd Release
