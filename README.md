@@ -1,4 +1,4 @@
-# llm — a from-scratch CPU LLM inference engine
+# llm-cpu — a from-scratch CPU LLM inference engine
 
 A transformer inference engine in C++17, built llama.cpp-style, CPU-first, for a
 Windows laptop with no GPU. It loads frozen weights and turns a prompt into text:
@@ -29,7 +29,7 @@ extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
 - **Safe CLI**: streaming output with terminal sanitization, stdout=data /
   stderr=commentary, UTF-8 console, `NO_COLOR`, and an exit-code taxonomy.
 
-77 unit tests, all passing and clean under AddressSanitizer.
+97 unit tests, all passing and clean under AddressSanitizer.
 
 ## Build (Windows, MSVC)
 

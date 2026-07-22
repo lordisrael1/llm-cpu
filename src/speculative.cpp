@@ -82,7 +82,8 @@ void SuperSpec::request_stop() {
 
 Result<GenResult> SuperSpec::generate(
     const std::vector<int32_t>& prompt, uint32_t max_new_tokens,
-    const std::function<void(int32_t)>& on_token) {
+    const std::function<void(int32_t)>& on_token,
+    const std::vector<int32_t>& stop_ids) {
     const size_t ND = drafters_.size();
 
     // Prefill the verifier and every drafter over the prompt.
@@ -98,6 +99,12 @@ Result<GenResult> SuperSpec::generate(
     }
 
     const int32_t eos = target_->model_eos();
+    auto is_stop = [&](int32_t t) {
+        if (t == eos) return true;
+        for (int32_t s : stop_ids)
+            if (t == s) return true;
+        return false;
+    };
     GenResult res;
     res.reason = StopReason::Length;
     uint32_t committed = target_->pos();
@@ -135,7 +142,8 @@ Result<GenResult> SuperSpec::generate(
                 dl = std::move(dr.value());
             }
             const double ms = di.millis();
-            per_token_latency[i] = Ki ? ms / Ki : ms;
+            const size_t np = proposals[i].size();  // may be fewer than Ki
+            per_token_latency[i] = np ? ms / static_cast<double>(np) : ms;
             metrics_.proposed += proposals[i].size();
             metrics_.drafters[i].proposed += proposals[i].size();
             maxK = std::max(maxK, static_cast<uint32_t>(proposals[i].size()));
@@ -153,6 +161,9 @@ Result<GenResult> SuperSpec::generate(
         bool stop = false;
         for (uint32_t d = 0; d < maxK; ++d) {
             const int32_t tt = argmax(tlog);  // target greedy at this depth
+            // Stop tokens are never emitted -- identical to plain generate(), so
+            // the output invariant (== greedy target) includes the stop token.
+            if (is_stop(tt)) { res.reason = StopReason::Eos; stop = true; break; }
             round_tokens.push_back(tt);
             emit(tt);
 
@@ -168,8 +179,7 @@ Result<GenResult> SuperSpec::generate(
             }
             if (any) metrics_.accepted += 1;
 
-            if (tt == eos) { res.reason = StopReason::Eos; stop = true; }
-            else if (emitted >= max_new_tokens) { res.reason = StopReason::Length; stop = true; }
+            if (emitted >= max_new_tokens) { res.reason = StopReason::Length; stop = true; }
             if (!stop) {
                 if (target_->at_capacity()) { res.reason = StopReason::ContextLimit; stop = true; }
                 else {

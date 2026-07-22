@@ -49,8 +49,16 @@ Result<std::vector<float>> forward_prefill(const Model& m,
     const float eps = hp.rms_eps;
     const float theta = hp.rope_theta;
 
+    // This reference path is F32-only; quantized models run through Runtime.
+    // Tied-embedding models reuse token_embd for the output projection.
+    const Tensor* embt = m.find("token_embd.weight");
+    const Tensor* owt = m.find("output.weight");
+    if (!owt) owt = embt;
+    if (!embt || embt->type != DType::F32 || owt->type != DType::F32)
+        return format_error("forward_prefill requires an F32 model");
+
     // --- embedding (Section 3, step 2) ---
-    const float* emb = ptr(m, "token_embd.weight");
+    const float* emb = embt->data;
     std::vector<float> x(static_cast<size_t>(T) * dim);
     for (int t = 0; t < T; ++t) {
         const int32_t id = tokens[t];
@@ -139,7 +147,7 @@ Result<std::vector<float>> forward_prefill(const Model& m,
     rmsnorm(&x[static_cast<size_t>(T - 1) * dim], on, xf.data(), dim, eps);
     if (cap) cap->vecs["final_norm"] = xf;
 
-    const float* ow = ptr(m, "output.weight");
+    const float* ow = owt->data;
     std::vector<float> logits(vocab);
     matvec(ow, xf.data(), logits.data(), vocab, dim);
 

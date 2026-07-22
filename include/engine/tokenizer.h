@@ -18,9 +18,9 @@ public:
     static Result<Tokenizer> load(const std::string& path);
 
     // Build from a GGUF file's embedded tokenizer (GPT-2 / llama-bpe byte-level
-    // BPE). This is what makes off-the-shelf GGUF models self-describing. Note:
-    // the GPT-2 pretokenization regex is not applied, so prompt encoding may
-    // differ from the reference on multi-word text; decoding is exact.
+    // BPE). This is what makes off-the-shelf GGUF models self-describing.
+    // Encoding applies the llama-bpe pre-tokenizer split (exact for ASCII;
+    // non-ASCII letter classes are approximated); decoding is byte-exact.
     static Result<Tokenizer> from_gguf(const Model& model);
 
     // Encode raw bytes to token ids (optionally prefixing BOS).

@@ -85,9 +85,12 @@ public:
     SuperSpec(const SuperSpec&) = delete;
     SuperSpec& operator=(const SuperSpec&) = delete;
 
+    // Extra stop token ids (e.g. <|eot_id|> in chat mode) halt generation like
+    // EOS. Stop tokens are never emitted, matching plain generate().
     Result<GenResult> generate(const std::vector<int32_t>& prompt,
                                uint32_t max_new_tokens,
-                               const std::function<void(int32_t)>& on_token = {});
+                               const std::function<void(int32_t)>& on_token = {},
+                               const std::vector<int32_t>& stop_ids = {});
 
     const SpecMetrics& metrics() const { return metrics_; }
     void request_stop();

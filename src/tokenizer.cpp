@@ -65,6 +65,136 @@ std::vector<int> utf8_decode(const std::string& s) {
     return cps;
 }
 
+// --- Pre-tokenizer (llama-bpe / GPT-2 family) -------------------------------
+// BPE merges must never cross pre-token boundaries; without this split, encode
+// produces different ids than the reference on multi-word text. Mirrors the
+// llama-bpe regex:
+//   (?i:'s|'t|'re|'ve|'m|'ll|'d) | [^\r\n\p{L}\p{N}]?\p{L}+ | \p{N}{1,3}
+//   | ' '?[^\s\p{L}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+// Codepoint classes are exact for ASCII; non-ASCII approximates \p{L} as
+// "anything that is not whitespace", which matches on typical text.
+
+bool cp_is_ws(int cp) {
+    switch (cp) {
+        case ' ': case '\t': case '\n': case '\r': case 0x0B: case 0x0C:
+        case 0x85: case 0xA0: case 0x1680: case 0x2028: case 0x2029:
+        case 0x202F: case 0x205F: case 0x3000:
+            return true;
+        default:
+            return cp >= 0x2000 && cp <= 0x200A;
+    }
+}
+bool cp_is_digit(int cp) { return cp >= '0' && cp <= '9'; }
+bool cp_is_letter(int cp) {
+    if (cp < 0x80)
+        return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+    return !cp_is_ws(cp);  // \p{L} approximation outside ASCII
+}
+
+std::vector<std::string> pretokenize(const std::string& text) {
+    // Decode codepoints, remembering each one's starting byte offset so chunks
+    // can be cut out of the original bytes exactly.
+    std::vector<int> cps;
+    std::vector<size_t> off;
+    {
+        size_t i = 0;
+        while (i < text.size()) {
+            unsigned char c = static_cast<unsigned char>(text[i]);
+            int cp = c, len = 1;
+            if (c < 0x80) {}
+            else if ((c >> 5) == 0x6 && i + 1 < text.size()) {
+                cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F);
+                len = 2;
+            } else if ((c >> 4) == 0xE && i + 2 < text.size()) {
+                cp = ((c & 0x0F) << 12) |
+                     ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
+                     (static_cast<unsigned char>(text[i + 2]) & 0x3F);
+                len = 3;
+            } else if ((c >> 3) == 0x1E && i + 3 < text.size()) {
+                cp = ((c & 0x07) << 18) |
+                     ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12) |
+                     ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6) |
+                     (static_cast<unsigned char>(text[i + 3]) & 0x3F);
+                len = 4;
+            }
+            cps.push_back(cp);
+            off.push_back(i);
+            i += static_cast<size_t>(len);
+        }
+        off.push_back(text.size());
+    }
+
+    const size_t n = cps.size();
+    auto lower = [](int cp) { return (cp >= 'A' && cp <= 'Z') ? cp + 32 : cp; };
+    auto is_punct = [](int cp) {
+        return !cp_is_ws(cp) && !cp_is_letter(cp) && !cp_is_digit(cp);
+    };
+
+    std::vector<std::string> out;
+    size_t p = 0;
+    while (p < n) {
+        const int c = cps[p];
+        size_t e = p;  // exclusive end of the match, in codepoints
+
+        // 1. contractions: (?i:'s|'t|'re|'ve|'m|'ll|'d)
+        if (c == '\'' && p + 1 < n) {
+            const int c1 = lower(cps[p + 1]);
+            const int c2 = (p + 2 < n) ? lower(cps[p + 2]) : 0;
+            if ((c1 == 'r' && c2 == 'e') || (c1 == 'v' && c2 == 'e') ||
+                (c1 == 'l' && c2 == 'l'))
+                e = p + 3;
+            else if (c1 == 's' || c1 == 't' || c1 == 'm' || c1 == 'd')
+                e = p + 2;
+        }
+        // 2. [^\r\n\p{L}\p{N}]?\p{L}+  (a word, optionally led by one symbol/space)
+        if (e == p) {
+            size_t q = p;
+            if (!cp_is_letter(c) && !cp_is_digit(c) && c != '\r' && c != '\n' &&
+                p + 1 < n && cp_is_letter(cps[p + 1]))
+                q = p + 1;
+            if (q < n && cp_is_letter(cps[q])) {
+                size_t r = q;
+                while (r < n && cp_is_letter(cps[r])) ++r;
+                e = r;
+            }
+        }
+        // 3. \p{N}{1,3}  (digits in groups of at most three)
+        if (e == p && cp_is_digit(c)) {
+            size_t r = p;
+            while (r < n && r < p + 3 && cp_is_digit(cps[r])) ++r;
+            e = r;
+        }
+        // 4. ' '?[^\s\p{L}\p{N}]+[\r\n]*  (punctuation run, optional lead space)
+        if (e == p) {
+            size_t q = (c == ' ' && p + 1 < n) ? p + 1 : p;
+            if (q < n && is_punct(cps[q])) {
+                size_t r = q;
+                while (r < n && is_punct(cps[r])) ++r;
+                while (r < n && (cps[r] == '\r' || cps[r] == '\n')) ++r;
+                e = r;
+            }
+        }
+        // 5-7. whitespace runs
+        if (e == p && cp_is_ws(c)) {
+            size_t r = p;
+            while (r < n && cp_is_ws(cps[r])) ++r;
+            size_t last_nl = 0;
+            bool has_nl = false;
+            for (size_t t = p; t < r; ++t)
+                if (cps[t] == '\r' || cps[t] == '\n') { last_nl = t; has_nl = true; }
+            if (has_nl) e = last_nl + 1;       // \s*[\r\n]+
+            else if (r == n) e = r;            // \s+(?!\S): run at end of text
+            else if (r - p > 1) e = r - 1;     // leave one space for the next word
+            else e = r;                        // \s+: lone whitespace char
+        }
+        if (e == p) e = p + 1;  // unreachable fallback: never stall
+
+        out.push_back(text.substr(off[p], off[e] - off[p]));
+        p = e;
+    }
+    return out;
+}
+
 }  // namespace
 
 Result<Tokenizer> Tokenizer::load(const std::string& path) {
@@ -177,35 +307,38 @@ Result<Tokenizer> Tokenizer::from_gguf(const Model& model) {
 }
 
 std::vector<int32_t> Tokenizer::encode_gpt2(const std::string& text) const {
-    // One symbol per input byte, mapped to its byte-char string.
-    std::vector<std::string> syms;
-    syms.reserve(text.size());
-    for (unsigned char c : text) syms.push_back(gpt2_bytechar_[c]);
-
-    // Greedy BPE by merge rank (matches the reference merge order).
-    while (syms.size() >= 2) {
-        int best_rank = -1;
-        size_t best = 0;
-        for (size_t i = 0; i + 1 < syms.size(); ++i) {
-            auto it = gpt2_merge_rank_.find(syms[i] + " " + syms[i + 1]);
-            if (it != gpt2_merge_rank_.end() &&
-                (best_rank < 0 || it->second < best_rank)) {
-                best_rank = it->second;
-                best = i;
-            }
-        }
-        if (best_rank < 0) break;
-        syms[best] += syms[best + 1];
-        syms.erase(syms.begin() + static_cast<std::ptrdiff_t>(best) + 1);
-    }
-
     std::vector<int32_t> ids;
-    ids.reserve(syms.size());
-    for (const std::string& s : syms) {
-        auto it = gpt2_vocab_.find(s);
-        if (it != gpt2_vocab_.end()) ids.push_back(it->second);
-        // Unknown pieces are dropped; with a consistent vocab/merges this does
-        // not occur (every base byte-char and merge result is in the vocab).
+    // BPE runs per pre-token chunk; merges never cross chunk boundaries.
+    for (const std::string& chunk : pretokenize(text)) {
+        // One symbol per input byte, mapped to its byte-char string.
+        std::vector<std::string> syms;
+        syms.reserve(chunk.size());
+        for (unsigned char c : chunk) syms.push_back(gpt2_bytechar_[c]);
+
+        // Greedy BPE by merge rank (matches the reference merge order).
+        while (syms.size() >= 2) {
+            int best_rank = -1;
+            size_t best = 0;
+            for (size_t i = 0; i + 1 < syms.size(); ++i) {
+                auto it = gpt2_merge_rank_.find(syms[i] + " " + syms[i + 1]);
+                if (it != gpt2_merge_rank_.end() &&
+                    (best_rank < 0 || it->second < best_rank)) {
+                    best_rank = it->second;
+                    best = i;
+                }
+            }
+            if (best_rank < 0) break;
+            syms[best] += syms[best + 1];
+            syms.erase(syms.begin() + static_cast<std::ptrdiff_t>(best) + 1);
+        }
+
+        for (const std::string& s : syms) {
+            auto it = gpt2_vocab_.find(s);
+            if (it != gpt2_vocab_.end()) ids.push_back(it->second);
+            // Unknown pieces are dropped; with a consistent vocab/merges this
+            // does not occur (every base byte-char and merge result is in the
+            // vocab).
+        }
     }
     return ids;
 }

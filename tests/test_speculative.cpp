@@ -95,6 +95,22 @@ TEST(superspec_needs_a_drafter) {
     CHECK(ss.error().kind == ErrorKind::Usage);
 }
 
+TEST(superspec_stops_on_stop_id_without_emitting) {
+    // Mark the first greedily-produced token as a stop id: SuperSpec must halt
+    // immediately, emit nothing, and report Eos -- identical to generate().
+    refdata::Reference ref;
+    CHECK(refdata::load(std::string(MODEL_DIR) + "/reference.bin", ref));
+    CHECK(!ref.greedy.empty());
+    Model target = load("tiny.lem");
+    Model draft = load("tiny.lem");
+    auto ss = SuperSpec::create(target, {&draft}, target.hp.max_seq);
+    CHECK(ss.ok());
+    auto gr = ss.value().generate(ref.prompt, 10, {}, {ref.greedy[0]});
+    CHECK(gr.ok());
+    CHECK(gr.value().tokens.empty());
+    CHECK(gr.value().reason == StopReason::Eos);
+}
+
 TEST(runtime_rewind_reproduces_tokens) {
     // Rewinding the cache and re-decoding must reproduce identical logits/tokens
     // -- the property SuperSpec's rollback relies on (ADR-007).

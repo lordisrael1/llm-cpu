@@ -104,6 +104,34 @@ TEST(gguf_embedded_tokenizer_round_trips) {
     }
 }
 
+TEST(gguf_tokenizer_pretokenizer_splits) {
+    // BPE must run per pre-token chunk (llama-bpe regex), so encoding a string
+    // equals encoding its pre-token chunks independently: merges never cross
+    // word, digit-group, or contraction boundaries.
+    auto mr = load_gguf(std::string(MODEL_DIR) + "/tiny.tok.gguf");
+    CHECK(mr.ok());
+    auto tr = Tokenizer::from_gguf(mr.value());
+    CHECK(tr.ok());
+    const Tokenizer& tok = tr.value();
+
+    auto cat = [&](std::initializer_list<const char*> parts) {
+        std::vector<int32_t> ids;
+        for (const char* p : parts) {
+            auto e = tok.encode(p, false);
+            ids.insert(ids.end(), e.begin(), e.end());
+        }
+        return ids;
+    };
+    // words: "hello world" -> ["hello", " world"]
+    CHECK(tok.encode("hello world", false) == cat({"hello", " world"}));
+    // digits in groups of three: "1234" -> ["123", "4"]
+    CHECK(tok.encode("1234", false) == cat({"123", "4"}));
+    // contraction split: "don't" -> ["don", "'t"]
+    CHECK(tok.encode("don't", false) == cat({"don", "'t"}));
+    // trailing space stays with the following word, not the previous one
+    CHECK(tok.encode("a b", false) == cat({"a", " b"}));
+}
+
 TEST(gguf_embedded_tokenizer_merges_apply) {
     // "hello" appears in the training corpus, so BPE should merge it into fewer
     // tokens than its 5 raw bytes (proves merges are loaded and applied).

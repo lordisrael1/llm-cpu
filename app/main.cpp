@@ -222,7 +222,10 @@ int main(int argc, char** argv) {
         prompt = tok.encode(args.prompt, /*add_bos=*/true);
     }
     if (prompt.empty()) return fail(usage_error("prompt encoded to zero tokens"));
-    if (prompt.size() > ctx)
+    // With the Initial-Key Cache the prompt is evicted online during prefill,
+    // so it may exceed the context; otherwise it must fit.
+    const bool kv_long_ctx = args.kv_budget > 0 && args.spec_drafts.empty();
+    if (!kv_long_ctx && prompt.size() > ctx)
         return fail(resource_error("prompt (" + std::to_string(prompt.size()) +
                                    " tokens) exceeds context " + std::to_string(ctx)));
 
@@ -250,7 +253,7 @@ int main(int argc, char** argv) {
 
         auto ss = SuperSpec::create(model, draft_ptrs, ctx);
         if (!ss) return fail(ss.error());
-        auto gr = ss.value().generate(prompt, args.n, stream);
+        auto gr = ss.value().generate(prompt, args.n, stream, stop_ids);
         if (!gr) return fail(gr.error());
         result = std::move(gr.value());
         const SpecMetrics& m = ss.value().metrics();
