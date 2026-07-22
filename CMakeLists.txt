@@ -33,6 +33,10 @@ add_library(engine_core
   src/result.cpp
   src/loader.cpp
   src/forward.cpp
+  src/tokenizer.cpp
+  src/sampler.cpp
+  src/runtime.cpp
+  src/generate.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
@@ -45,6 +49,8 @@ add_executable(unit_tests
   tests/test_result.cpp
   tests/test_loader.cpp
   tests/test_forward.cpp
+  tests/test_tokenizer.cpp
+  tests/test_generation.cpp
 )
 target_link_libraries(unit_tests PRIVATE engine_core)
 target_compile_definitions(unit_tests PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models")
