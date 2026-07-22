@@ -16,12 +16,19 @@ const char* to_string(StopReason r) {
 Result<GenResult> generate(Runtime& rt, Sampler& sampler,
                            const std::vector<int32_t>& prompt,
                            uint32_t max_new_tokens,
-                           const std::function<void(int32_t)>& on_token) {
+                           const std::function<void(int32_t)>& on_token,
+                           const std::vector<int32_t>& stop_ids) {
     auto pr = rt.prefill(prompt);
     if (!pr) return pr.error();
     std::vector<float> logits = std::move(pr.value());
 
     const int32_t eos = rt.model_eos();
+    auto is_stop = [&](int32_t t) {
+        if (t == eos) return true;
+        for (int32_t s : stop_ids)
+            if (t == s) return true;
+        return false;
+    };
     GenResult res;
     res.reason = StopReason::Length;
 
@@ -32,7 +39,7 @@ Result<GenResult> generate(Runtime& rt, Sampler& sampler,
             break;
         }
         int32_t tok = sampler.sample(logits);
-        if (tok == eos) {
+        if (is_stop(tok)) {
             res.reason = StopReason::Eos;
             break;
         }

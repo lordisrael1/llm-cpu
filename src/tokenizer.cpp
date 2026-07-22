@@ -247,6 +247,17 @@ std::vector<int32_t> Tokenizer::encode(const std::string& text,
     return ids;
 }
 
+int32_t Tokenizer::token_to_id(const std::string& piece) const {
+    if (mode_ == Mode::Gpt2ByteLevel) {
+        auto it = gpt2_vocab_.find(piece);
+        return it == gpt2_vocab_.end() ? -1 : it->second;
+    }
+    // LTOK byte-BPE: search the id->bytes table for an exact match.
+    for (size_t i = 0; i < id_bytes_.size(); ++i)
+        if (id_bytes_[i] == piece) return static_cast<int32_t>(i);
+    return -1;
+}
+
 Result<std::string> Tokenizer::decode(const std::vector<int32_t>& ids) const {
     std::string out;
     for (int32_t id : ids) {

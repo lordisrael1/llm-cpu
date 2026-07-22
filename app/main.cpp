@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "engine/bench.h"
+#include "engine/chat.h"
 #include "engine/generate.h"
 #include "engine/model.h"
 #include "engine/ops.h"
@@ -71,6 +72,9 @@ void print_usage() {
         "  --top-p F          Top-p nucleus (1 = off). Default: 1\n"
         "  --min-p F          Min-p (0 = off). Default: 0\n"
         "  --seed N           RNG seed. Default: 0\n"
+        "  --chat             Wrap the prompt in the instruct chat template so the\n"
+        "                     model answers and stops (Llama-3 format).\n"
+        "  --system STR       System prompt (implies chat structure).\n"
         "  --spec PATH        Draft model for SuperSpec speculative decoding\n"
         "                     (repeatable; enables multi-drafter). Greedy verify.\n"
         "  --kv-budget N      Initial-Key Cache: cap live KV slots at N (0=off,\n"
@@ -89,6 +93,8 @@ struct Args {
     std::vector<std::string> spec_drafts;
     uint32_t kv_budget = 0;   // 0 = full attention; >0 enables Initial-Key Cache
     uint32_t kv_initial = 4, kv_recent = 64, kv_window = 3;
+    std::string system;       // optional chat system prompt
+    bool chat = false;        // wrap prompt in the instruct chat template
     bool no_color = false, help = false;
 };
 
@@ -104,6 +110,8 @@ Result<Args> parse_args(int argc, char** argv) {
         const char* v = nullptr;
         if (f == "--help" || f == "-h") { a.help = true; }
         else if (f == "--no-color") { a.no_color = true; }
+        else if (f == "--chat") { a.chat = true; }
+        else if (f == "--system") { if (!(v = need(i))) return usage_error("--system needs a value"); a.system = v; }
         else if (f == "--model") { if (!(v = need(i))) return usage_error("--model needs a value"); a.model = v; }
         else if (f == "--tokenizer") { if (!(v = need(i))) return usage_error("--tokenizer needs a value"); a.tokenizer = v; }
         else if (f == "--prompt") { if (!(v = need(i))) return usage_error("--prompt needs a value"); a.prompt = v; }
@@ -193,8 +201,26 @@ int main(int argc, char** argv) {
         if (!s) return fail(s.error());
     }
 
-    // Encode prompt (with BOS).
-    std::vector<int32_t> prompt = tok.encode(args.prompt, /*add_bos=*/true);
+    // Encode the prompt. In chat mode, wrap it in the Llama-3 template and stop
+    // on <|eot_id|> so the assistant answers and halts (not "continuation bias").
+    std::vector<int32_t> prompt;
+    std::vector<int32_t> stop_ids;
+    const bool want_chat = args.chat || !args.system.empty();
+    if (want_chat) {
+        prompt = llama3_chat_prompt(tok, args.system, args.prompt);
+        if (prompt.empty()) {
+            std::fprintf(stderr,
+                         "warning: model lacks Llama-3 chat tokens; using raw prompt\n");
+            prompt = tok.encode(args.prompt, /*add_bos=*/true);
+        } else {
+            int32_t eot = llama3_eot_id(tok);
+            if (eot >= 0) stop_ids.push_back(eot);
+            std::fprintf(stderr, "chat: Llama-3 template, %zu prompt tokens\n",
+                         prompt.size());
+        }
+    } else {
+        prompt = tok.encode(args.prompt, /*add_bos=*/true);
+    }
     if (prompt.empty()) return fail(usage_error("prompt encoded to zero tokens"));
     if (prompt.size() > ctx)
         return fail(resource_error("prompt (" + std::to_string(prompt.size()) +
@@ -261,7 +287,7 @@ int main(int argc, char** argv) {
         sc.min_p = args.min_p;
         sc.seed = args.seed;
         Sampler sampler(sc);
-        auto gr = generate(rt.value(), sampler, prompt, args.n, stream);
+        auto gr = generate(rt.value(), sampler, prompt, args.n, stream, stop_ids);
         if (!gr) return fail(gr.error());
         result = std::move(gr.value());
         std::fputc('\n', stdout);

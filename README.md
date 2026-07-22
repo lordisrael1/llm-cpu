@@ -70,6 +70,18 @@ build\Release\llm.exe --model models\tiny.lem ^
 Generated text goes to **stdout**; all stats/warnings go to **stderr**, so
 `llm ... > out.txt` yields clean text. Run `llm --help` for all flags.
 
+**For an instruct model, use `--chat`** so it answers and stops instead of
+continuing the document ("continuation bias"):
+
+```bat
+llm --model Llama-3.2-1B-Instruct-Q4_0.gguf --chat --prompt "What is the capital of France?" --n 64
+llm --model model.gguf --chat --system "You are terse." --prompt "..." --n 64
+```
+
+`--chat` wraps the prompt in the Llama-3 template (`<|begin_of_text|>`,
+`<|start_header_id|>`, …), injecting those special tokens **by id** (not
+BPE-encoded), and stops at `<|eot_id|>`.
+
 > Note: the bundled `models/tiny.lem` has **random, untrained weights** (it
 > exists to validate the *engine*, not to produce meaningful language). Output
 > is therefore gibberish — expected. Point the loader at a trained GGUF with a

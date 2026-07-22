@@ -34,6 +34,10 @@ public:
     int32_t bos_id() const { return bos_id_; }
     int32_t eos_id() const { return eos_id_; }
 
+    // Exact vocab lookup for a token piece (e.g. "<|eot_id|>"); -1 if absent.
+    // Used to inject chat special tokens by id rather than BPE-encoding them.
+    int32_t token_to_id(const std::string& piece) const;
+
 private:
     enum class Mode { LtokByteBpe, Gpt2ByteLevel };
     Mode mode_ = Mode::LtokByteBpe;

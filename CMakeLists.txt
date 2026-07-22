@@ -63,6 +63,7 @@ add_library(engine_core
   src/gguf.cpp
   src/speculative.cpp
   src/sanitize.cpp
+  src/chat.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
@@ -98,6 +99,7 @@ add_executable(unit_tests
   tests/test_speculative.cpp
   tests/test_sanitize.cpp
   tests/test_kvselect.cpp
+  tests/test_chat.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)

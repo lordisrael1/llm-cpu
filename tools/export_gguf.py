@@ -88,7 +88,12 @@ def train_gpt2_bpe(corpus, n_merges, b2u):
     return merges
 
 
-def build_gpt2_tokenizer(n_merges):
+# Llama-3 chat special tokens (subset), injected as whole vocab entries.
+SPECIALS = ["<|begin_of_text|>", "<|end_of_text|>", "<|start_header_id|>",
+            "<|end_header_id|>", "<|eot_id|>"]
+
+
+def build_gpt2_tokenizer(n_extra):
     b2u = bytes_to_unicode()
     corpus = [
         b"the quick brown fox jumps over the lazy dog",
@@ -96,8 +101,11 @@ def build_gpt2_tokenizer(n_merges):
         b"tokenization turns text into tokens",
         "cafe naive resume elan".encode("utf-8"),
     ]
+    n_merges = n_extra - len(SPECIALS)
     merges = train_gpt2_bpe(corpus, n_merges, b2u)
-    tokens = [b2u[b] for b in range(256)] + [a + b for (a, b) in merges]
+    # ids: bytes[0..255], specials[256..], merges[...]
+    tokens = ([b2u[b] for b in range(256)] + list(SPECIALS) +
+              [a + b for (a, b) in merges])
     merge_strs = [a + " " + b for (a, b) in merges]
     return tokens, merge_strs
 

@@ -23,9 +23,12 @@ struct GenResult {
 };
 
 // on_token (optional) is called for each emitted token, enabling streaming.
+// stop_ids are additional token ids that end generation (e.g. chat <|eot_id|>),
+// in addition to the model's EOS.
 Result<GenResult> generate(Runtime& rt, Sampler& sampler,
                            const std::vector<int32_t>& prompt,
                            uint32_t max_new_tokens,
-                           const std::function<void(int32_t)>& on_token = {});
+                           const std::function<void(int32_t)>& on_token = {},
+                           const std::vector<int32_t>& stop_ids = {});
 
 }  // namespace engine
