@@ -11,8 +11,9 @@
 namespace engine {
 
 constexpr int QK = 32;                 // block size (values per block)
-constexpr int Q8_0_BLOCK_BYTES = 2 + QK;      // 34
-constexpr int Q4_0_BLOCK_BYTES = 2 + QK / 2;  // 18
+constexpr int Q8_0_BLOCK_BYTES = 2 + QK;       // 34: fp16 scale + 32 int8
+constexpr int Q4_0_BLOCK_BYTES = 2 + QK / 2;   // 18: fp16 scale + 16 packed
+constexpr int Q8_0F_BLOCK_BYTES = 4 + QK;      // 36: fp32 scale + 32 int8
 
 // IEEE half -> float. Used for block scales.
 float fp16_to_f32(uint16_t h);
@@ -21,5 +22,6 @@ float fp16_to_f32(uint16_t h);
 // `blocks` points at the row's packed block bytes. Dequantizes on the fly.
 float dot_q8_0(const uint8_t* blocks, const float* x, int64_t n);
 float dot_q4_0(const uint8_t* blocks, const float* x, int64_t n);
+float dot_q8_0f(const uint8_t* blocks, const float* x, int64_t n);  // fp32 scale
 
 }  // namespace engine

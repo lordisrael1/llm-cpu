@@ -112,6 +112,7 @@ static Result<Model> parse_lem(Model model) {
             case 0: dt = DType::F32; break;
             case 1: dt = DType::Q8_0; block_bytes = Q8_0_BLOCK_BYTES; break;
             case 2: dt = DType::Q4_0; block_bytes = Q4_0_BLOCK_BYTES; break;
+            case 3: dt = DType::Q8_0F; block_bytes = Q8_0F_BLOCK_BYTES; break;
             default:
                 return fmt("tensor '" + name + "': unsupported dtype " +
                            std::to_string(dtype));

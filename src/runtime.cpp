@@ -102,6 +102,9 @@ void Runtime::mv_t(const Tensor& W, const float* x, float* y, int64_t out,
             case DType::Q4_0:
                 y[o] = dot_q4_0(W.qbytes + o * (in / QK) * Q4_0_BLOCK_BYTES, x, in);
                 break;
+            case DType::Q8_0F:
+                y[o] = dot_q8_0f(W.qbytes + o * (in / QK) * Q8_0F_BLOCK_BYTES, x, in);
+                break;
         }
     };
     if (pool_) {

@@ -52,6 +52,25 @@ float dot_q8_0(const uint8_t* blocks, const float* x, int64_t n) {
     return acc;
 }
 
+// ARMv9-paper variant: the block scale is stored as FP32, so there is NO
+// per-block FP16->FP32 conversion in the hot loop (the paper removes the FCVT
+// that dominated on Neoverse N2). Trade-off: +2 bytes/block (~5.9%) of memory.
+float dot_q8_0f(const uint8_t* blocks, const float* x, int64_t n) {
+    assert(n % QK == 0);
+    const int64_t nblocks = n / QK;
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nblocks; ++b) {
+        const uint8_t* blk = blocks + b * Q8_0F_BLOCK_BYTES;
+        float scale;
+        std::memcpy(&scale, blk, 4);  // fp32 scale read directly, no convert
+        const int8_t* q = reinterpret_cast<const int8_t*>(blk + 4);
+        const float* xb = x + b * QK;
+        for (int j = 0; j < QK; ++j)
+            acc = std::fma(static_cast<float>(q[j]) * scale, xb[j], acc);
+    }
+    return acc;
+}
+
 float dot_q4_0(const uint8_t* blocks, const float* x, int64_t n) {
     assert(n % QK == 0);
     const int64_t nblocks = n / QK;

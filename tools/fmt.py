@@ -44,6 +44,7 @@ ALIGN = 32
 DTYPE_F32 = 0
 DTYPE_Q8_0 = 1
 DTYPE_Q4_0 = 2
+DTYPE_Q8_0F = 3  # Q8_0 with fp32 block scale (ARMv9 paper: skip FP16->FP32)
 
 
 class Config:

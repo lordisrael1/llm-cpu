@@ -10,6 +10,18 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(ENABLE_ASAN "Build with AddressSanitizer (ADR-021)" OFF)
+# ARMv9 paper (Section II-C): advanced compilation optimization. LTO is safe and
+# on by default in Release. Fast-math is OFF by default: /fp:fast (-ffast-math)
+# reorders/contracts FP ops, which BREAKS the bit-exact determinism gates
+# (ADR-019: SIMD==scalar, 1-thread==N-thread). Speed vs reproducibility trade-off.
+option(ENABLE_FASTMATH "Enable /fp:fast (breaks ADR-019 determinism)" OFF)
+
+# Link-Time Optimization (the paper's -flto) for Release, when supported.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT LLM_IPO_OK OUTPUT LLM_IPO_MSG)
+if(LLM_IPO_OK AND NOT ENABLE_ASAN)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)  # MSVC: /GL + /LTCG
+endif()
 
 # --- Shared strictness flags (ADR-021: /W4 /permissive-, warnings-as-errors) ---
 add_library(engine_flags INTERFACE)
@@ -19,11 +31,17 @@ if(MSVC)
     target_compile_options(engine_flags INTERFACE /fsanitize=address)
     target_compile_definitions(engine_flags INTERFACE _DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
   endif()
+  if(ENABLE_FASTMATH)
+    target_compile_options(engine_flags INTERFACE /fp:fast)
+  endif()
 else()
   target_compile_options(engine_flags INTERFACE -Wall -Wextra -Werror)
   if(ENABLE_ASAN)
     target_compile_options(engine_flags INTERFACE -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(engine_flags INTERFACE -fsanitize=address)
+  endif()
+  if(ENABLE_FASTMATH)
+    target_compile_options(engine_flags INTERFACE -ffast-math)
   endif()
 endif()
 

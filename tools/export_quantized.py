@@ -45,7 +45,8 @@ def main():
     cfg, W = M.read_model(os.path.join(models, "tiny.lem"))
 
     for dtype, fname in ((fmt.DTYPE_Q8_0, "tiny.q8.lem"),
-                         (fmt.DTYPE_Q4_0, "tiny.q4.lem")):
+                         (fmt.DTYPE_Q4_0, "tiny.q4.lem"),
+                         (fmt.DTYPE_Q8_0F, "tiny.q8f.lem")):
         descs = build_descs(cfg, W, dtype)
         path = os.path.join(models, fname)
         fmt.write_model_raw(path, cfg, descs)

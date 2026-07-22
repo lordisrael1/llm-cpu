@@ -35,6 +35,24 @@ def quantize_q8_0_row(row):
     return bytes(out)
 
 
+def quantize_q8_0f_row(row):
+    """Q8_0 with an fp32 block scale (ARMv9 paper): 4-byte scale + 32 int8."""
+    assert row.shape[0] % QK == 0
+    out = bytearray()
+    for b in range(0, row.shape[0], QK):
+        block = row[b:b + QK].astype(np.float64)
+        amax = float(np.max(np.abs(block)))
+        d = amax / 127.0 if amax > 0 else 0.0
+        out += np.float32(d).tobytes()  # fp32 scale, not fp16
+        if d > 0:
+            q = np.round(block / d).astype(np.int32)
+        else:
+            q = np.zeros(QK, dtype=np.int32)
+        q = np.clip(q, -127, 127).astype(np.int8)
+        out += q.tobytes()
+    return bytes(out)
+
+
 def quantize_q4_0_row(row):
     assert row.shape[0] % QK == 0
     out = bytearray()
@@ -61,7 +79,12 @@ def quantize_tensor(arr, dtype):
     """arr: 2D float32 [out, in], in % 32 == 0. Returns raw bytes."""
     arr = np.ascontiguousarray(arr, dtype=np.float32)
     assert arr.ndim == 2 and arr.shape[1] % QK == 0
-    fn = quantize_q8_0_row if dtype == fmt.DTYPE_Q8_0 else quantize_q4_0_row
+    if dtype == fmt.DTYPE_Q8_0:
+        fn = quantize_q8_0_row
+    elif dtype == fmt.DTYPE_Q8_0F:
+        fn = quantize_q8_0f_row
+    else:
+        fn = quantize_q4_0_row
     out = bytearray()
     for r in range(arr.shape[0]):
         out += fn(arr[r])

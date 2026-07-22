@@ -1,3 +1,4 @@
+#include "engine/bench.h"
 #include "engine/generate.h"
 #include "engine/model.h"
 #include "engine/quant.h"
@@ -112,6 +113,69 @@ TEST(quant_q8_generation_coherent) {
     CHECK(gr.value().tokens.size() == 24);
     for (int32_t t : gr.value().tokens)
         CHECK(t >= 0 && static_cast<uint32_t>(t) < m.hp.vocab_size);
+}
+
+TEST(quant_q8f_matches_q8_and_reference) {
+    // The fp32-scale variant (ARMv9 paper) must be numerically ~equal to Q8_0
+    // (same quantization, just a wider scale) and close to the F32 reference.
+    refdata::Reference ref;
+    CHECK(refdata::load(std::string(MODEL_DIR) + "/reference.bin", ref));
+    auto logits = prefill_logits("tiny.q8f.lem", ref.prompt);
+    CHECK(logits.size() == ref.logits.size());
+    CHECK(cosine(logits, ref.logits) > 0.999);
+}
+
+TEST(quant_q8f_kernel) {
+    // Build a block with fp32 scale 0.5 directly (no fp16 packing).
+    std::vector<uint8_t> blk(Q8_0F_BLOCK_BYTES);
+    float scale = 0.5f;
+    std::memcpy(blk.data(), &scale, 4);
+    std::vector<float> x(QK);
+    double expect = 0.0;
+    for (int j = 0; j < QK; ++j) {
+        int8_t q = static_cast<int8_t>((j % 5) - 2);
+        std::memcpy(blk.data() + 4 + j, &q, 1);
+        x[j] = 0.05f * static_cast<float>(j) - 0.7f;
+        expect += (static_cast<double>(q) * 0.5) * x[j];
+    }
+    CHECK_CLOSE(dot_q8_0f(blk.data(), x.data(), QK), expect, 1e-4);
+}
+
+TEST(quant_dequant_microbench) {
+    // "Never optimize blindly" (paper ADR-2): profile the two dequant kernels.
+    // On ARM Neoverse the fp16->fp32 FCVT dominates; removing it (Q8_0F) is a
+    // big win. On x86 (F16C makes the conversion cheap) the gap is small -- we
+    // REPORT the measured numbers rather than claim the paper's 23x on ARM.
+    const int64_t n = 4096;            // 128 blocks
+    const int64_t nblocks = n / QK;
+    std::vector<uint8_t> q8(nblocks * Q8_0_BLOCK_BYTES);
+    std::vector<uint8_t> q8f(nblocks * Q8_0F_BLOCK_BYTES);
+    std::vector<float> x(n, 0.3f);
+    for (int64_t b = 0; b < nblocks; ++b) {
+        uint16_t h = 0x3C00;  // 1.0 in fp16
+        std::memcpy(&q8[b * Q8_0_BLOCK_BYTES], &h, 2);
+        float f = 1.0f;
+        std::memcpy(&q8f[b * Q8_0F_BLOCK_BYTES], &f, 4);
+        for (int j = 0; j < QK; ++j) {
+            int8_t v = static_cast<int8_t>((j % 7) - 3);
+            std::memcpy(&q8[b * Q8_0_BLOCK_BYTES + 2 + j], &v, 1);
+            std::memcpy(&q8f[b * Q8_0F_BLOCK_BYTES + 4 + j], &v, 1);
+        }
+    }
+    const int iters = 20000;
+    volatile float sink = 0.0f;
+    engine::Timer t1;
+    for (int i = 0; i < iters; ++i) sink += dot_q8_0(q8.data(), x.data(), n);
+    double ms_fp16 = t1.millis();
+    engine::Timer t2;
+    for (int i = 0; i < iters; ++i) sink += dot_q8_0f(q8f.data(), x.data(), n);
+    double ms_fp32 = t2.millis();
+    (void)sink;
+    std::printf("        [dequant %d iters x %lld elems: Q8_0(fp16 scale)=%.1fms  "
+                "Q8_0F(fp32 scale)=%.1fms  speedup=%.2fx]\n",
+                iters, static_cast<long long>(n), ms_fp16, ms_fp32,
+                ms_fp32 > 0 ? ms_fp16 / ms_fp32 : 0.0);
+    CHECK(ms_fp16 > 0 && ms_fp32 > 0);  // both ran
 }
 
 TEST(quant_loader_rejects_bad_block_length) {

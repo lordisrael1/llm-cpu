@@ -9,8 +9,10 @@ namespace engine {
 
 enum class DType {
     F32,    // float32 activations (ADR-005) and unquantized weights
-    Q8_0,   // 8-bit block-quantized weights (Phase 7)
-    Q4_0,   // 4-bit block-quantized weights (Phase 7)
+    Q8_0,   // 8-bit block-quantized weights, fp16 block scale (Phase 7)
+    Q4_0,   // 4-bit block-quantized weights, fp16 block scale (Phase 7)
+    Q8_0F,  // 8-bit block-quantized, fp32 block scale (ARMv9 paper: no per-block
+            // FP16->FP32 conversion in the dot loop; ~5.9% more memory)
 };
 
 // Bytes per element for the dense float type. Quantized types are block-packed
