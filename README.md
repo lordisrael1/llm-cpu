@@ -95,19 +95,22 @@ Avoid for now: Qwen2 (has attention biases this engine doesn't implement),
 TinyLlama / Llama-2 (SentencePiece tokenizer, not byte-level BPE), and anything
 non-llama.
 
-**Honest status — two blockers, one solved:**
-1. ✅ *Tokenizer* — solved. Byte-level BPE is extracted from the GGUF and used.
+**Status — the main architectural blockers are handled:**
+1. ✅ *Tokenizer* — byte-level BPE is extracted from the GGUF and used.
    (Caveat: the GPT-2 pretokenization regex isn't applied, so prompt encoding
    may differ slightly from the reference on multi-word text; decoding is exact.)
-2. ⚠️ *RoPE weight permutation* — **not yet**. llama.cpp GGUFs store Q/K weights
-   permuted for llama.cpp's interleaved RoPE, while this engine uses half-split
-   (NeoX) RoPE. So a real Llama GGUF will **load and run but produce garbled
-   text** until that convention is matched (un-permute Q/K on load, or add
-   interleaved RoPE). This is the remaining step for correct real-model output.
+2. ✅ *RoPE weight permutation* — the loader **un-permutes Q/K rows** back to the
+   HF layout on load (llama.cpp permutes them for its interleaved RoPE; this
+   engine uses half-split RoPE). Verified byte-exact against the un-permuted
+   reference, dtype-agnostic (works on quantized rows).
+3. ✅ *Tied embeddings* — models without a separate `output.weight` (e.g.
+   Llama-3.2-1B) fall back to the token embedding for the final projection.
 
-So today: real Llama byte-BPE GGUFs load and generate; output becomes *correct*
-once the RoPE-permutation step is added. I couldn't verify against a downloaded
-model in the build environment (no network) — that verification is yours to run.
+**Remaining caveats for exact parity** (won't stop it running, may affect
+quality): the GPT-2 pretokenizer regex isn't implemented (prompt encoding
+approximate), and Llama-3's RoPE **scaling** (`rope_scaling: llama3`) isn't
+applied, so very long contexts drift. I could not verify against a downloaded
+model here (no network) — that end-to-end check on a real GGUF is yours to run.
 
 ## Benchmarks (this machine)
 

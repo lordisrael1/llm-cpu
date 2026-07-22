@@ -230,7 +230,10 @@ Status Runtime::step(int32_t token, uint32_t abs_pos, bool want_logits,
     if (want_logits) {
         const float* on = ptr(*m_, "output_norm.weight");
         rmsnorm(x_.data(), on, xf_.data(), dim, eps);
-        const Tensor* ow = wt("output.weight");
+        // Tied embeddings: fall back to token_embd.weight if there is no
+        // separate output projection.
+        const Tensor* ow = m_->find("output.weight");
+        if (!ow) ow = wt("token_embd.weight");
         const int vocab = static_cast<int>(hp.vocab_size);
         logits_out.assign(vocab, 0.0f);
         mv_t(*ow, xf_.data(), logits_out.data(), vocab, dim);

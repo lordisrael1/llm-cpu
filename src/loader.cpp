@@ -224,7 +224,10 @@ Status validate_llama_tensors(const Model& m) {
     const int64_t hidden = hp.hidden_dim;
 
     if (auto s = require("token_embd.weight", vocab, dim); !s) return s;
-    if (auto s = require("output.weight", vocab, dim); !s) return s;
+    // output.weight is optional: many models tie it to the token embedding.
+    if (m.find("output.weight")) {
+        if (auto s = require("output.weight", vocab, dim); !s) return s;
+    }
     {
         const Tensor* t = m.find("output_norm.weight");
         if (!t || t->numel() != dim)

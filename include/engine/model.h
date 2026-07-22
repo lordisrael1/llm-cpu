@@ -60,6 +60,9 @@ public:
 
     // Loader internals populate these; not part of the public read API.
     std::vector<uint8_t>& storage() { return storage_; }
+    // Owned buffer for tensors derived at load time (e.g. RoPE un-permuted Q/K),
+    // independent of storage_/mapping so those pointers stay valid.
+    std::vector<uint8_t>& derived() { return derived_; }
     std::unordered_map<std::string, Tensor>& tensors() { return tensors_; }
     void set_mapping(MappedFile&& m) {
         mapping_ = std::make_unique<MappedFile>(std::move(m));
@@ -80,6 +83,7 @@ public:
 
 private:
     std::vector<uint8_t> storage_;                 // owned bytes (LEM path)
+    std::vector<uint8_t> derived_;                 // owned load-time tensors
     std::unique_ptr<MappedFile> mapping_;          // or mmapped bytes (GGUF path)
     std::unique_ptr<EmbeddedTokenizer> embedded_tok_;  // GGUF-carried vocab
     std::unordered_map<std::string, Tensor> tensors_;

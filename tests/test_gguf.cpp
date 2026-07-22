@@ -115,6 +115,46 @@ TEST(gguf_embedded_tokenizer_merges_apply) {
     CHECK(ids.size() < 5);
 }
 
+TEST(gguf_qk_unpermuted_matches_lem) {
+    // The GGUF stores Q/K permuted (llama.cpp convention); after the engine
+    // un-permutes on load, blk.0 Q/K must be byte-identical to the un-permuted
+    // LEM model's Q/K. This directly proves the un-permutation is the exact
+    // inverse of the exporter's permutation (RoPE weight-permutation fix).
+    auto lem = load_lem(std::string(MODEL_DIR) + "/tiny.lem");
+    auto gguf = load_gguf(std::string(MODEL_DIR) + "/tiny.f32.gguf");
+    CHECK(lem.ok() && gguf.ok());
+    for (const char* name : {"blk.0.attn_q.weight", "blk.0.attn_k.weight",
+                             "blk.1.attn_q.weight", "blk.1.attn_k.weight"}) {
+        const Tensor* a = lem.value().find(name);
+        const Tensor* b = gguf.value().find(name);
+        CHECK(a != nullptr && b != nullptr);
+        CHECK(a->numel() == b->numel());
+        bool equal = true;
+        for (int64_t i = 0; i < a->numel(); ++i)
+            if (a->data[i] != b->data[i]) { equal = false; break; }
+        CHECK(equal);
+    }
+}
+
+TEST(gguf_tied_embeddings_load_and_run) {
+    // A GGUF with no output.weight (tied embeddings, as in Llama-3.2-1B) must
+    // load and generate, falling back to token_embd for the final projection.
+    auto mr = load_gguf(std::string(MODEL_DIR) + "/tiny.tied.gguf");
+    CHECK(mr.ok());
+    Model m = std::move(mr.value());
+    CHECK(m.find("output.weight") == nullptr);  // tied
+    auto rt = Runtime::create(m, m.hp.max_seq);
+    CHECK(rt.ok());
+    SamplerConfig sc;
+    sc.greedy = true;
+    Sampler s(sc);
+    auto gr = generate(rt.value(), s, {256, 72, 101}, 8);
+    CHECK(gr.ok());
+    CHECK(gr.value().tokens.size() == 8);
+    for (int32_t t : gr.value().tokens)
+        CHECK(t >= 0 && static_cast<uint32_t>(t) < m.hp.vocab_size);
+}
+
 TEST(gguf_load_model_sniffs_format) {
     // load_model() picks the loader by magic.
     auto g = load_model(std::string(MODEL_DIR) + "/tiny.f32.gguf");

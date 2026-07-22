@@ -130,6 +130,16 @@ def build_metadata(cfg, embed_tokenizer=False):
     return b"".join(kvs), len(kvs)
 
 
+def permute_qk(w, n_head):
+    """HF -> llama.cpp Q/K row permutation, so llama.cpp's interleaved RoPE
+    matches HF's half-split RoPE. The engine un-permutes this on load."""
+    out, dim = w.shape
+    head_dim = out // n_head
+    return (w.reshape(n_head, 2, head_dim // 2, dim)
+             .swapaxes(1, 2)
+             .reshape(out, dim))
+
+
 def tensor_raw(name, arr, quantize):
     """Returns (ggml_type, dims_ggml_order, raw_bytes)."""
     arr = np.ascontiguousarray(arr, dtype=np.float32)
@@ -141,13 +151,21 @@ def tensor_raw(name, arr, quantize):
     return GGML_F32, dims, arr.tobytes()
 
 
-def write_gguf(path, cfg, W, quantize, embed_tokenizer=False):
+def write_gguf(path, cfg, W, quantize, embed_tokenizer=False, tied=False):
     meta_bytes, kv_count = build_metadata(cfg, embed_tokenizer)
     names = M.tensor_names(cfg)
+    if tied:  # omit output.weight -> model must fall back to token_embd
+        names = [n for n in names if n != "output.weight"]
 
     tensors = []
     for name in names:
-        ggml_type, dims, raw = tensor_raw(name, W[name], quantize)
+        w = W[name]
+        # Permute Q/K to the llama.cpp convention (un-permuted by the engine).
+        if name.endswith("attn_q.weight"):
+            w = permute_qk(w, cfg.n_heads)
+        elif name.endswith("attn_k.weight"):
+            w = permute_qk(w, cfg.n_kv_heads)
+        ggml_type, dims, raw = tensor_raw(name, w, quantize)
         tensors.append([name, ggml_type, dims, raw])
 
     header = b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(tensors)) + \
@@ -203,6 +221,9 @@ def main():
     p3 = os.path.join(models, "tiny.tok.gguf")
     n3 = write_gguf(p3, cfg, W, quantize=False, embed_tokenizer=True)
     print(f"wrote {p3} ({n3} bytes, with embedded gpt2 tokenizer)")
+    p4 = os.path.join(models, "tiny.tied.gguf")
+    n4 = write_gguf(p4, cfg, W, quantize=False, tied=True)
+    print(f"wrote {p4} ({n4} bytes, tied embeddings / no output.weight)")
 
 
 if __name__ == "__main__":

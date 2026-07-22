@@ -320,6 +320,67 @@ Result<Model> parse_gguf(Model model) {
     model.hp = hp;
     if (auto s = validate_llama_tensors(model); !s) return s.error();
 
+    // --- RoPE weight un-permutation (llama.cpp convention) ---
+    // llama.cpp's GGUF converter permutes Q/K rows so its interleaved RoPE
+    // matches HF's half-split RoPE. This engine uses half-split RoPE directly,
+    // so we un-permute Q/K rows back to the HF layout on load. Permutation only
+    // reorders whole rows, so it is dtype-agnostic (works on quantized blocks).
+    if (arch == "llama") {
+        auto row_bytes = [](const Tensor& t) -> size_t {
+            const int64_t in = t.shape[t.ndim - 1];
+            switch (t.type) {
+                case DType::F32:   return static_cast<size_t>(in) * 4;
+                case DType::Q8_0:  return static_cast<size_t>(in / QK) * Q8_0_BLOCK_BYTES;
+                case DType::Q4_0:  return static_cast<size_t>(in / QK) * Q4_0_BLOCK_BYTES;
+                case DType::Q8_0F: return static_cast<size_t>(in / QK) * Q8_0F_BLOCK_BYTES;
+            }
+            return 0;
+        };
+        struct Job { std::string name; uint32_t n_head; };
+        std::vector<Job> jobs;
+        for (uint32_t L = 0; L < hp.n_layers; ++L) {
+            std::string p = "blk." + std::to_string(L) + ".";
+            jobs.push_back({p + "attn_q.weight", hp.n_heads});
+            jobs.push_back({p + "attn_k.weight", hp.n_kv_heads});
+        }
+        // Reserve exact space so appends never reallocate (stable pointers).
+        size_t total = 0;
+        for (const Job& j : jobs) {
+            const Tensor* t = model.find(j.name);
+            total += static_cast<size_t>(t->shape[0]) * row_bytes(*t);
+        }
+        model.derived().reserve(total);
+
+        const int head_dim = static_cast<int>(hp.head_dim);
+        const int half = head_dim / 2;
+        for (const Job& j : jobs) {
+            Tensor& t = model.tensors().at(j.name);
+            const size_t rb = row_bytes(t);
+            const int64_t out = t.shape[0];
+            const uint8_t* src = (t.type == DType::F32)
+                                     ? reinterpret_cast<const uint8_t*>(t.data)
+                                     : t.qbytes;
+            const size_t off = model.derived().size();
+            model.derived().resize(off + static_cast<size_t>(out) * rb);
+            uint8_t* dst = model.derived().data() + off;
+            for (uint32_t H = 0; H < j.n_head; ++H) {
+                for (int h = 0; h < head_dim; ++h) {
+                    const int a = h / half, b = h % half;
+                    const int64_t src_row = static_cast<int64_t>(H) * head_dim + (2 * b + a);
+                    const int64_t dst_row = static_cast<int64_t>(H) * head_dim + h;
+                    std::memcpy(dst + dst_row * rb, src + src_row * rb, rb);
+                }
+            }
+            if (t.type == DType::F32) {
+                t.data = reinterpret_cast<const float*>(dst);
+                t.qbytes = nullptr;
+            } else {
+                t.qbytes = dst;
+                t.data = nullptr;
+            }
+        }
+    }
+
     // Capture an embedded tokenizer, if the file carries one.
     if (!meta.tokens.empty()) {
         EmbeddedTokenizer et;
