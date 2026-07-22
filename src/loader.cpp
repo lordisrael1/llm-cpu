@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "engine/checked.h"
+#include "engine/quant.h"
 
 namespace engine {
 namespace {
@@ -118,9 +119,16 @@ Result<Model> load_lem(const std::string& path) {
 
         uint32_t dtype = 0, ndim = 0;
         if (!r.u32(&dtype)) return fmt("truncated tensor '" + name + "' (dtype)");
-        if (dtype != 0)  // F32 only until Phase 7
-            return fmt("tensor '" + name + "': unsupported dtype " +
-                       std::to_string(dtype));
+        DType dt;
+        int block_bytes = 0;  // 0 = dense F32
+        switch (dtype) {
+            case 0: dt = DType::F32; break;
+            case 1: dt = DType::Q8_0; block_bytes = Q8_0_BLOCK_BYTES; break;
+            case 2: dt = DType::Q4_0; block_bytes = Q4_0_BLOCK_BYTES; break;
+            default:
+                return fmt("tensor '" + name + "': unsupported dtype " +
+                           std::to_string(dtype));
+        }
         if (!r.u32(&ndim)) return fmt("truncated tensor '" + name + "' (ndim)");
         if (ndim == 0 || ndim > kMaxNdim)
             return fmt("tensor '" + name + "': ndim out of range");
@@ -143,13 +151,27 @@ Result<Model> load_lem(const std::string& path) {
 
         // Cross-validate declared bytes against shape (Section 21).
         uint64_t expect = 0;
-        if (!checked_mul(numel, 4u, &expect))  // F32 = 4 bytes
-            return fmt("tensor '" + name + "': byte size overflow");
+        if (block_bytes == 0) {
+            if (!checked_mul(numel, 4u, &expect))  // F32 = 4 bytes
+                return fmt("tensor '" + name + "': byte size overflow");
+        } else {
+            // Block-quantized: the row length (last dim) must be a whole number
+            // of blocks, or dequant would read out of bounds (Phase 7 gate).
+            const int64_t row = shape[ndim - 1];
+            if (row % QK != 0)
+                return fmt("tensor '" + name + "': row length " +
+                           std::to_string(row) + " not a multiple of block " +
+                           std::to_string(QK));
+            uint64_t nblocks = numel / static_cast<uint64_t>(QK);
+            if (!checked_mul(nblocks, static_cast<uint64_t>(block_bytes), &expect))
+                return fmt("tensor '" + name + "': byte size overflow");
+        }
         if (expect != nbytes)
             return fmt("tensor '" + name + "': shape/size mismatch");
 
-        // Alignment before we form a float* into the mapping (Section 21).
-        if ((offset % 4) != 0)
+        // Alignment before we form a typed pointer into the mapping (Section 21).
+        const uint64_t align = (block_bytes == 0) ? 4u : 2u;
+        if ((offset % align) != 0)
             return fmt("tensor '" + name + "': misaligned offset");
 
         // Bounds: offset + nbytes must lie within the file.
@@ -158,8 +180,11 @@ Result<Model> load_lem(const std::string& path) {
             return fmt("tensor '" + name + "': data out of bounds");
 
         Tensor tv;
-        tv.data = reinterpret_cast<const float*>(base + offset);
-        tv.type = DType::F32;
+        tv.type = dt;
+        if (block_bytes == 0)
+            tv.data = reinterpret_cast<const float*>(base + offset);
+        else
+            tv.qbytes = base + offset;
         tv.ndim = static_cast<int>(ndim);
         for (int d = 0; d < 4; ++d) tv.shape[d] = shape[d];
 

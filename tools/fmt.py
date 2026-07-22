@@ -70,6 +70,56 @@ def _align_up(n, a):
     return (n + a - 1) // a * a
 
 
+def write_model_raw(path, cfg, descs):
+    """descs: list of (name, dtype, shape_list, raw_bytes). Writes LEM1."""
+    header = bytearray()
+    header += MAGIC
+    header += struct.pack("<I", VERSION)
+    header += struct.pack("<IIIIIIII",
+                          cfg.n_layers, cfg.dim, cfg.n_heads, cfg.n_kv_heads,
+                          cfg.head_dim, cfg.hidden_dim, cfg.vocab_size, cfg.max_seq)
+    header += struct.pack("<ii", cfg.bos_id, cfg.eos_id)
+    header += struct.pack("<ff", cfg.rope_theta, cfg.rms_eps)
+    header += struct.pack("<I", len(descs))
+
+    def desc_bytes(name_b, shape):
+        return 4 + len(name_b) + 4 + 4 + 4 * len(shape) + 8 + 8
+
+    items = []
+    for name, dtype, shape, raw in descs:
+        items.append([name.encode("ascii"), dtype, list(shape), len(raw), raw])
+
+    table_len = sum(desc_bytes(d[0], d[2]) for d in items)
+    data_start = _align_up(len(header) + table_len, ALIGN)
+
+    off = data_start
+    for d in items:
+        off = _align_up(off, ALIGN)
+        d.append(off)
+        off += d[3]
+
+    for name_b, dtype, shape, nb, raw, offset in items:
+        header += struct.pack("<I", len(name_b))
+        header += name_b
+        header += struct.pack("<I", dtype)
+        header += struct.pack("<I", len(shape))
+        for s in shape:
+            header += struct.pack("<I", s)
+        header += struct.pack("<Q", offset)
+        header += struct.pack("<Q", nb)
+
+    with open(path, "wb") as f:
+        f.write(header)
+        pos = len(header)
+        for name_b, dtype, shape, nb, raw, offset in items:
+            pad = offset - pos
+            if pad > 0:
+                f.write(b"\x00" * pad)
+                pos += pad
+            f.write(raw)
+            pos += nb
+
+
 def write_model(path, cfg, tensors):
     """tensors: list of (name, numpy_float32_array). Writes LEM1 to `path`."""
     import numpy as np

@@ -31,6 +31,7 @@ endif()
 add_library(engine_core
   src/ops.cpp
   src/ops_avx2.cpp
+  src/quant.cpp
   src/result.cpp
   src/loader.cpp
   src/forward.cpp
@@ -63,6 +64,7 @@ add_executable(unit_tests
   tests/test_generation.cpp
   tests/test_threads.cpp
   tests/test_simd.cpp
+  tests/test_quant.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)

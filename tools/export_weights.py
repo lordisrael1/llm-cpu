@@ -14,7 +14,7 @@ SEED = 1234
 
 # Tiny but architecturally complete: GQA (4 query / 2 kv heads), SwiGLU, 2 layers.
 CFG = fmt.Config(
-    n_layers=2, dim=64, n_heads=4, n_kv_heads=2, hidden_dim=176,
+    n_layers=2, dim=64, n_heads=4, n_kv_heads=2, hidden_dim=192,  # 192 = 6*32
     vocab_size=288,           # 256 bytes + BOS + EOS + 30 merges (see tokenizer)
     max_seq=128, bos_id=256, eos_id=257,
     rope_theta=10000.0, rms_eps=1e-5,

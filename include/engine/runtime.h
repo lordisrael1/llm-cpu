@@ -69,8 +69,10 @@ private:
     // The single per-token code path; writes cache at `position`.
     Status step(int32_t token, uint32_t position, bool want_logits,
                 std::vector<float>& logits_out);
-    // Matvec y[o]=dot(W[o,:],x); parallel over output rows when a pool exists.
-    void mv(const float* W, const float* x, float* y, int64_t out, int64_t in);
+    // Matvec y[o]=dot(W[o,:],x), dispatched on the weight's dtype (F32/Q8_0/
+    // Q4_0) and parallel over output rows when a pool exists.
+    void mv_t(const Tensor& W, const float* x, float* y, int64_t out, int64_t in);
+    const Tensor* wt(const std::string& name) const;
 
     const Model* m_ = nullptr;
     uint32_t ctx_ = 0;

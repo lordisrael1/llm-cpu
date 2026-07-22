@@ -25,7 +25,8 @@ inline int dtype_size(DType t) {
 // Up to 4 dimensions, row-major, output-contiguous for weight matrices
 // (ADR-011). Shape uses index 0 as the outermost (slowest-varying) dim.
 struct Tensor {
-    const float* data = nullptr;   // non-owning; points into mmap or arena
+    const float* data = nullptr;    // F32 view (null for quantized tensors)
+    const uint8_t* qbytes = nullptr;  // packed block bytes (Q8_0/Q4_0)
     DType type = DType::F32;
     int ndim = 0;
     int64_t shape[4] = {0, 0, 0, 0};

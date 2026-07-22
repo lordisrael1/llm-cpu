@@ -6,6 +6,7 @@
 #include <string>
 
 #include "engine/ops.h"
+#include "engine/quant.h"
 
 namespace engine {
 namespace {
@@ -79,16 +80,36 @@ Result<Runtime> Runtime::create(const Model& m, uint32_t ctx,
     return Result<Runtime>(Runtime(m, ctx, n_threads));
 }
 
+const Tensor* Runtime::wt(const std::string& name) const {
+    const Tensor* t = m_->find(name);
+    assert(t != nullptr);
+    return t;
+}
+
 // Parallel over output rows; each row is computed entirely by one unit in the
 // same order, so results are bit-identical to the serial path (ADR-019/024).
-void Runtime::mv(const float* W, const float* x, float* y, int64_t out,
-                 int64_t in) {
+// Dequantizes on the fly for Q8_0/Q4_0 weights (Section 9).
+void Runtime::mv_t(const Tensor& W, const float* x, float* y, int64_t out,
+                   int64_t in) {
+    auto row = [&](int64_t o) {
+        switch (W.type) {
+            case DType::F32:
+                y[o] = dot(W.data + o * in, x, in);
+                break;
+            case DType::Q8_0:
+                y[o] = dot_q8_0(W.qbytes + o * (in / QK) * Q8_0_BLOCK_BYTES, x, in);
+                break;
+            case DType::Q4_0:
+                y[o] = dot_q4_0(W.qbytes + o * (in / QK) * Q4_0_BLOCK_BYTES, x, in);
+                break;
+        }
+    };
     if (pool_) {
         pool_->parallel_for(out, [&](int64_t b, int64_t e) {
-            for (int64_t o = b; o < e; ++o) y[o] = dot(W + o * in, x, in);
+            for (int64_t o = b; o < e; ++o) row(o);
         });
     } else {
-        matvec(W, x, y, out, in);
+        for (int64_t o = 0; o < out; ++o) row(o);
     }
 }
 
@@ -119,15 +140,15 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
     for (uint32_t L = 0; L < hp.n_layers; ++L) {
         const std::string p = "blk." + std::to_string(L) + ".";
         const float* an = ptr(*m_, p + "attn_norm.weight");
-        const float* wq = ptr(*m_, p + "attn_q.weight");
-        const float* wk = ptr(*m_, p + "attn_k.weight");
-        const float* wv = ptr(*m_, p + "attn_v.weight");
-        const float* wo = ptr(*m_, p + "attn_output.weight");
+        const Tensor* wq = wt(p + "attn_q.weight");
+        const Tensor* wk = wt(p + "attn_k.weight");
+        const Tensor* wv = wt(p + "attn_v.weight");
+        const Tensor* wo = wt(p + "attn_output.weight");
 
         rmsnorm(x_.data(), an, xn_.data(), dim, eps);
-        mv(wq, xn_.data(), q_.data(), qd, dim);
-        mv(wk, xn_.data(), kbuf_.data(), nKV * hd, dim);
-        mv(wv, xn_.data(), vbuf_.data(), nKV * hd, dim);
+        mv_t(*wq, xn_.data(), q_.data(), qd, dim);
+        mv_t(*wk, xn_.data(), kbuf_.data(), nKV * hd, dim);
+        mv_t(*wv, xn_.data(), vbuf_.data(), nKV * hd, dim);
 
         for (int h = 0; h < nH; ++h)
             rope_inplace(&q_[h * hd], static_cast<int>(position), hd, theta);
@@ -158,28 +179,28 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
             }
         }
 
-        mv(wo, attn_.data(), tmp_.data(), dim, qd);
+        mv_t(*wo, attn_.data(), tmp_.data(), dim, qd);
         for (int d = 0; d < dim; ++d) x_[d] += tmp_[d];
 
         const float* fn = ptr(*m_, p + "ffn_norm.weight");
-        const float* wg = ptr(*m_, p + "ffn_gate.weight");
-        const float* wu = ptr(*m_, p + "ffn_up.weight");
-        const float* wd = ptr(*m_, p + "ffn_down.weight");
+        const Tensor* wg = wt(p + "ffn_gate.weight");
+        const Tensor* wu = wt(p + "ffn_up.weight");
+        const Tensor* wd = wt(p + "ffn_down.weight");
         rmsnorm(x_.data(), fn, xn_.data(), dim, eps);
-        mv(wg, xn_.data(), gate_.data(), hidden, dim);
-        mv(wu, xn_.data(), up_.data(), hidden, dim);
+        mv_t(*wg, xn_.data(), gate_.data(), hidden, dim);
+        mv_t(*wu, xn_.data(), up_.data(), hidden, dim);
         for (int j = 0; j < hidden; ++j) gate_[j] = silu(gate_[j]) * up_[j];
-        mv(wd, gate_.data(), tmp_.data(), dim, hidden);
+        mv_t(*wd, gate_.data(), tmp_.data(), dim, hidden);
         for (int d = 0; d < dim; ++d) x_[d] += tmp_[d];
     }
 
     if (want_logits) {
         const float* on = ptr(*m_, "output_norm.weight");
         rmsnorm(x_.data(), on, xf_.data(), dim, eps);
-        const float* ow = ptr(*m_, "output.weight");
+        const Tensor* ow = wt("output.weight");
         const int vocab = static_cast<int>(hp.vocab_size);
         logits_out.assign(vocab, 0.0f);
-        mv(ow, xf_.data(), logits_out.data(), vocab, dim);
+        mv_t(*ow, xf_.data(), logits_out.data(), vocab, dim);
         if (!all_finite(logits_out.data(), vocab))
             return internal_error("non-finite logits");
     }
