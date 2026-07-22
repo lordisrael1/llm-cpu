@@ -231,6 +231,15 @@ Result<std::vector<float>> Runtime::prefill(
     return Result<std::vector<float>>(std::move(logits));
 }
 
+Status Runtime::rewind(uint32_t position) {
+    if (state_ != RunState::Decoding)
+        return internal_error("rewind called in wrong state");
+    if (position > pos_)
+        return internal_error("rewind position exceeds current position");
+    pos_ = position;  // stale K/V beyond here is overwritten on next decode
+    return Status::ok_status();
+}
+
 Result<std::vector<float>> Runtime::decode(int32_t token) {
     if (state_ != RunState::Decoding)
         return internal_error("decode called in wrong state");

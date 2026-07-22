@@ -31,6 +31,7 @@ endif()
 add_library(engine_core
   src/ops.cpp
   src/ops_avx2.cpp
+  src/ops_avx512.cpp
   src/quant.cpp
   src/result.cpp
   src/loader.cpp
@@ -42,6 +43,7 @@ add_library(engine_core
   src/threadpool.cpp
   src/platform.cpp
   src/gguf.cpp
+  src/speculative.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
@@ -50,8 +52,10 @@ target_link_libraries(engine_core PUBLIC engine_flags)
 # stays generic so the binary runs on pre-AVX2 CPUs (runtime dispatch decides).
 if(MSVC)
   set_source_files_properties(src/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+  set_source_files_properties(src/ops_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
 else()
   set_source_files_properties(src/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  set_source_files_properties(src/ops_avx512.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw")
 endif()
 
 # --- Tests (no external framework; ADR-017) ---
@@ -68,6 +72,7 @@ add_executable(unit_tests
   tests/test_simd.cpp
   tests/test_quant.cpp
   tests/test_gguf.cpp
+  tests/test_speculative.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)

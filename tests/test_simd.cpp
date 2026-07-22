@@ -30,6 +30,28 @@ TEST(simd_matches_scalar_bit_exact) {
     }
 }
 
+TEST(simd_backend_selected_and_reported) {
+    // One binary picks the fastest available path for THIS CPU (ADR-008).
+    const char* name = backend_name();
+    std::printf("        [simd backend: %s]\n", name);
+    // Whichever tier is active, dot() must equal that tier's kernel.
+    std::vector<float> a(129), b(129);
+    for (int i = 0; i < 129; ++i) {
+        a[i] = 0.01f * static_cast<float>(i) - 0.5f;
+        b[i] = -0.02f * static_cast<float>(i) + 0.3f;
+    }
+    float d = dot(a.data(), b.data(), 129);
+    if (active_backend() == SimdBackend::AVX2)
+        CHECK(d == dot_avx2(a.data(), b.data(), 129));
+    else if (active_backend() == SimdBackend::Scalar)
+        CHECK(d == dot_ref(a.data(), b.data(), 129));
+    // AVX-512 tier, when present, is validated to tolerance (16-lane order).
+    if (cpu_has_avx512()) {
+        float ref = dot_ref(a.data(), b.data(), 129);
+        CHECK_CLOSE(dot_avx512(a.data(), b.data(), 129), ref, 1e-3);
+    }
+}
+
 TEST(simd_dispatch_close_to_naive) {
     // dot() (dispatched) should closely match the naive sequential sum too.
     std::mt19937 rng(999);

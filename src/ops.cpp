@@ -57,9 +57,51 @@ bool cpu_has_avx2() {
 #endif
 }
 
+bool cpu_has_avx512() {
+#if defined(_MSC_VER)
+    int info[4];
+    __cpuid(info, 0);
+    if (info[0] < 7) return false;
+    __cpuid(info, 1);
+    const bool osxsave = (info[2] & (1 << 27)) != 0;
+    if (!osxsave) return false;
+    // Need OS to save ZMM state: XCR0 bits 5 (opmask), 6 (ZMM_Hi256), 7 (Hi16_ZMM)
+    // plus 1 (XMM) and 2 (YMM).
+    const unsigned long long xcr0 = _xgetbv(0);
+    if ((xcr0 & 0xE6) != 0xE6) return false;
+    __cpuidex(info, 7, 0);
+    const bool f = (info[1] & (1 << 16)) != 0;   // AVX512F
+    const bool bw = (info[1] & (1 << 30)) != 0;  // AVX512BW
+    return f && bw;
+#else
+    return false;
+#endif
+}
+
+SimdBackend active_backend() {
+    // Selected once, at first use. "Fastest available" tier for this CPU.
+    static const SimdBackend b = cpu_has_avx512() ? SimdBackend::AVX512
+                                : cpu_has_avx2()   ? SimdBackend::AVX2
+                                                   : SimdBackend::Scalar;
+    return b;
+}
+
+const char* backend_name() {
+    switch (active_backend()) {
+        case SimdBackend::AVX512: return "avx512";
+        case SimdBackend::AVX2:   return "avx2";
+        case SimdBackend::Scalar: return "scalar";
+    }
+    return "scalar";
+}
+
 float dot(const float* a, const float* b, int64_t n) {
-    static const bool avx2 = cpu_has_avx2();
-    return avx2 ? dot_avx2(a, b, n) : dot_ref(a, b, n);
+    switch (active_backend()) {
+        case SimdBackend::AVX512: return dot_avx512(a, b, n);
+        case SimdBackend::AVX2:   return dot_avx2(a, b, n);
+        case SimdBackend::Scalar: return dot_ref(a, b, n);
+    }
+    return dot_ref(a, b, n);
 }
 
 void matvec(const float* W, const float* x, float* y, int64_t out, int64_t in) {

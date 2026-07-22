@@ -54,6 +54,12 @@ public:
     // to Done -- a defined event, never a silent wrap (Section 24).
     Result<std::vector<float>> decode(int32_t token);
 
+    // Roll the cache position back to `position` (<= pos). Used by speculative
+    // decoding to discard rejected draft tokens; the stale K/V beyond `position`
+    // is simply overwritten on the next decode (Section 23: pos is the only
+    // cross-step state).
+    Status rewind(uint32_t position);
+
     uint32_t pos() const { return pos_; }
     uint32_t context() const { return ctx_; }
     RunState state() const { return state_; }

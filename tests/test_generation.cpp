@@ -135,6 +135,26 @@ TEST(sampler_temperature_is_reproducible) {
     CHECK(sa.sample(la) == sb.sample(lb));
 }
 
+TEST(sampler_min_p_filters_tail) {
+    // min_p keeps only tokens with prob >= min_p * p_max. With a peaked
+    // distribution and a high min_p, low-prob tokens can never be drawn.
+    SamplerConfig sc;
+    sc.greedy = false;
+    sc.temperature = 1.0f;
+    sc.min_p = 0.5f;
+    sc.seed = 3;
+    Sampler s(sc);
+    // logits favor index 3 strongly; indices with tiny prob are excluded.
+    std::vector<float> base = {-4.0f, -4.0f, -4.0f, 4.0f, -4.0f, 2.0f};
+    for (int trial = 0; trial < 200; ++trial) {
+        std::vector<float> l = base;
+        int32_t t = s.sample(l);
+        // Only indices 3 (top) and possibly 5 survive min_p=0.5; the deep-tail
+        // indices 0,1,2,4 must never be selected.
+        CHECK(t == 3 || t == 5);
+    }
+}
+
 TEST(preflight_refuses_over_budget) {
     Model m = load_model();
     // Absurdly large context against a tiny budget must be refused (ADR-023).

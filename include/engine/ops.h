@@ -14,12 +14,20 @@ float dot_scalar(const float* a, const float* b, int64_t n);
 // lanes combined in a FIXED order (ADR-019). The scalar and AVX2 implementations
 // share this exact structure, so they are bit-identical -- the SIMD==scalar gate
 // (Phase 6). `dot` dispatches to AVX2 when the CPU supports it (ADR-008).
-float dot_ref(const float* a, const float* b, int64_t n);   // canonical scalar
-float dot_avx2(const float* a, const float* b, int64_t n);  // AVX2 (own TU)
-float dot(const float* a, const float* b, int64_t n);       // runtime dispatch
+float dot_ref(const float* a, const float* b, int64_t n);     // canonical scalar
+float dot_avx2(const float* a, const float* b, int64_t n);    // AVX2 (own TU)
+float dot_avx512(const float* a, const float* b, int64_t n);  // AVX-512 (own TU)
+float dot(const float* a, const float* b, int64_t n);         // runtime dispatch
 
-// Runtime CPU feature detection (ADR-008). Cached; safe on pre-AVX2 chips.
+// Runtime CPU feature detection (ADR-008). Cached; safe on chips lacking these.
 bool cpu_has_avx2();
+bool cpu_has_avx512();  // AVX-512F + BW, with OS ZMM state enabled
+
+// Which kernel the single binary selected for THIS CPU at startup. One
+// executable, many processors, fastest available path (ADR-008).
+enum class SimdBackend { Scalar, AVX2, AVX512 };
+SimdBackend active_backend();
+const char* backend_name();
 
 // y[o] = dot(W[o,:], x), for o in [0, out). W is [out, in] row-major,
 // output-contiguous (ADR-011) -- each row streams linearly. This is GEMV, the
