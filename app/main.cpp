@@ -1,0 +1,244 @@
+// The CLI (ADR-016: thin app over the core library; ADR-025: output safety).
+// Conventions: generated text -> stdout; all commentary/stats -> stderr; one
+// flag style; exit codes follow the error taxonomy (ADR-023).
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "engine/bench.h"
+#include "engine/generate.h"
+#include "engine/model.h"
+#include "engine/ops.h"
+#include "engine/platform.h"
+#include "engine/runtime.h"
+#include "engine/sampler.h"
+#include "engine/sanitize.h"
+#include "engine/speculative.h"
+#include "engine/tokenizer.h"
+
+using namespace engine;
+
+namespace {
+
+int exit_code_for(ErrorKind k) {
+    switch (k) {
+        case ErrorKind::Usage:    return 2;
+        case ErrorKind::File:     return 3;
+        case ErrorKind::Format:   return 4;
+        case ErrorKind::Resource: return 5;
+        case ErrorKind::Internal: return 70;
+    }
+    return 1;
+}
+
+int fail(const Error& e) {
+    // error: prefix carries the meaning in text (not color alone; ADR-025).
+    std::fprintf(stderr, "error: [%s] %s\n", to_string(e.kind), e.message.c_str());
+    return exit_code_for(e.kind);
+}
+
+uint64_t file_size(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return 0;
+    std::streamsize s = f.tellg();
+    return s < 0 ? 0 : static_cast<uint64_t>(s);
+}
+
+std::string default_tokenizer_path(const std::string& model_path) {
+    size_t slash = model_path.find_last_of("/\\");
+    std::string dir = (slash == std::string::npos) ? "." : model_path.substr(0, slash);
+    return dir + "/tokenizer.bin";
+}
+
+void print_usage() {
+    std::printf(
+        "llm - CPU LLM inference engine\n\n"
+        "Usage: llm --model PATH [options]\n\n"
+        "Options:\n"
+        "  --model PATH       Model file (.lem or .gguf). Required.\n"
+        "  --tokenizer PATH   Tokenizer (.bin). Default: <model dir>/tokenizer.bin\n"
+        "  --prompt STR       Prompt text. Default: \"Hello\"\n"
+        "  --n N              Max new tokens. Default: 128\n"
+        "  --ctx N            Context length. Default: min(model, 512)\n"
+        "  --threads N        Worker threads. Default: hardware concurrency\n"
+        "  --temp F           Temperature (0 = greedy). Default: 0\n"
+        "  --top-k N          Top-k (0 = off). Default: 0\n"
+        "  --top-p F          Top-p nucleus (1 = off). Default: 1\n"
+        "  --min-p F          Min-p (0 = off). Default: 0\n"
+        "  --seed N           RNG seed. Default: 0\n"
+        "  --spec PATH        Draft model for SuperSpec speculative decoding\n"
+        "                     (repeatable; enables multi-drafter). Greedy verify.\n"
+        "  --no-color         Disable color in status messages.\n"
+        "  --help             Show this help.\n");
+}
+
+struct Args {
+    std::string model, tokenizer, prompt = "Hello";
+    uint32_t n = 128, ctx = 0, threads = 0, seed = 0, top_k = 0;
+    float temp = 0.0f, top_p = 1.0f, min_p = 0.0f;
+    std::vector<std::string> spec_drafts;
+    bool no_color = false, help = false;
+};
+
+// Tiny arg parser. Returns a Usage error message on malformed flags.
+Result<Args> parse_args(int argc, char** argv) {
+    Args a;
+    auto need = [&](int& i) -> const char* {
+        if (i + 1 >= argc) return nullptr;
+        return argv[++i];
+    };
+    for (int i = 1; i < argc; ++i) {
+        std::string f = argv[i];
+        const char* v = nullptr;
+        if (f == "--help" || f == "-h") { a.help = true; }
+        else if (f == "--no-color") { a.no_color = true; }
+        else if (f == "--model") { if (!(v = need(i))) return usage_error("--model needs a value"); a.model = v; }
+        else if (f == "--tokenizer") { if (!(v = need(i))) return usage_error("--tokenizer needs a value"); a.tokenizer = v; }
+        else if (f == "--prompt") { if (!(v = need(i))) return usage_error("--prompt needs a value"); a.prompt = v; }
+        else if (f == "--spec") { if (!(v = need(i))) return usage_error("--spec needs a value"); a.spec_drafts.push_back(v); }
+        else if (f == "--n") { if (!(v = need(i))) return usage_error("--n needs a value"); a.n = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--ctx") { if (!(v = need(i))) return usage_error("--ctx needs a value"); a.ctx = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--threads") { if (!(v = need(i))) return usage_error("--threads needs a value"); a.threads = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--seed") { if (!(v = need(i))) return usage_error("--seed needs a value"); a.seed = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--top-k") { if (!(v = need(i))) return usage_error("--top-k needs a value"); a.top_k = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (f == "--temp") { if (!(v = need(i))) return usage_error("--temp needs a value"); a.temp = std::strtof(v, nullptr); }
+        else if (f == "--top-p") { if (!(v = need(i))) return usage_error("--top-p needs a value"); a.top_p = std::strtof(v, nullptr); }
+        else if (f == "--min-p") { if (!(v = need(i))) return usage_error("--min-p needs a value"); a.min_p = std::strtof(v, nullptr); }
+        else return usage_error("unknown flag: " + f);
+    }
+    return Result<Args>(std::move(a));
+}
+
+// Streaming callback: decode one token, sanitize, write to stdout, flush.
+struct Streamer {
+    const Tokenizer* tok;
+    void operator()(int32_t id) const {
+        auto d = tok->decode({id});
+        if (!d) return;  // out-of-range guarded in tokenizer
+        std::string s = sanitize_for_terminal(d.value());
+        std::fwrite(s.data(), 1, s.size(), stdout);
+        std::fflush(stdout);
+    }
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    enable_utf8_console();
+
+    auto ar = parse_args(argc, argv);
+    if (!ar) return fail(ar.error());
+    Args args = std::move(ar.value());
+
+    if (args.help || args.model.empty()) {
+        print_usage();
+        return args.help ? 0 : 2;
+    }
+
+    // Load model (format sniffed by magic).
+    auto mr = load_model(args.model);
+    if (!mr) return fail(mr.error());
+    Model model = std::move(mr.value());
+
+    // Tokenizer.
+    std::string tok_path = args.tokenizer.empty()
+                               ? default_tokenizer_path(args.model)
+                               : args.tokenizer;
+    auto tr = Tokenizer::load(tok_path);
+    if (!tr) return fail(tr.error());
+    Tokenizer tok = std::move(tr.value());
+    if (tok.vocab_size() != model.hp.vocab_size)
+        return fail(format_error("tokenizer vocab (" +
+                                 std::to_string(tok.vocab_size()) +
+                                 ") != model vocab (" +
+                                 std::to_string(model.hp.vocab_size) + ")"));
+
+    // Context and threads.
+    uint32_t ctx = args.ctx ? args.ctx : std::min<uint32_t>(model.hp.max_seq, 512);
+    if (ctx > model.hp.max_seq) ctx = model.hp.max_seq;
+    uint32_t threads = args.threads ? args.threads : std::thread::hardware_concurrency();
+    if (threads == 0) threads = 1;
+
+    // Memory preflight (ADR-023): refuse before grinding into swap.
+    const uint64_t weights_bytes = file_size(args.model);
+    const uint64_t avail = available_memory_bytes();
+    if (avail > 0) {
+        auto s = preflight_memory(model.hp, ctx, weights_bytes,
+                                  static_cast<uint64_t>(avail * 0.9));
+        if (!s) return fail(s.error());
+    }
+
+    // Encode prompt (with BOS).
+    std::vector<int32_t> prompt = tok.encode(args.prompt, /*add_bos=*/true);
+    if (prompt.empty()) return fail(usage_error("prompt encoded to zero tokens"));
+    if (prompt.size() > ctx)
+        return fail(resource_error("prompt (" + std::to_string(prompt.size()) +
+                                   " tokens) exceeds context " + std::to_string(ctx)));
+
+    std::fprintf(stderr, "model=%s ctx=%u threads=%u simd=%s vocab=%u layers=%u\n",
+                 args.model.c_str(), ctx, threads, backend_name(),
+                 model.hp.vocab_size, model.hp.n_layers);
+
+    Streamer stream{&tok};
+    Timer clock;
+    GenResult result;
+
+    if (!args.spec_drafts.empty()) {
+        // ---- SuperSpec multi-drafter speculative decoding (greedy verify) ----
+        if (args.temp > 0.0f)
+            std::fprintf(stderr,
+                         "note: --spec uses greedy verification; --temp ignored\n");
+        std::vector<Model> drafts;
+        for (const std::string& p : args.spec_drafts) {
+            auto dm = load_model(p);
+            if (!dm) return fail(dm.error());
+            drafts.push_back(std::move(dm.value()));
+        }
+        std::vector<const Model*> draft_ptrs;
+        for (Model& d : drafts) draft_ptrs.push_back(&d);
+
+        auto ss = SuperSpec::create(model, draft_ptrs, ctx);
+        if (!ss) return fail(ss.error());
+        auto gr = ss.value().generate(prompt, args.n, stream);
+        if (!gr) return fail(gr.error());
+        result = std::move(gr.value());
+        const SpecMetrics& m = ss.value().metrics();
+        std::fputc('\n', stdout);
+        std::fprintf(stderr,
+                     "spec: drafters=%zu rounds=%llu acceptance=%.1f%% "
+                     "proposed=%llu accepted=%llu\n",
+                     m.drafters.size(),
+                     static_cast<unsigned long long>(m.rounds),
+                     m.acceptance_rate() * 100.0,
+                     static_cast<unsigned long long>(m.proposed),
+                     static_cast<unsigned long long>(m.accepted));
+    } else {
+        // ---- Plain autoregressive generation ----
+        auto rt = Runtime::create(model, ctx, threads);
+        if (!rt) return fail(rt.error());
+        SamplerConfig sc;
+        sc.greedy = (args.temp <= 0.0f);
+        sc.temperature = args.temp;
+        sc.top_k = static_cast<int>(args.top_k);
+        sc.top_p = args.top_p;
+        sc.min_p = args.min_p;
+        sc.seed = args.seed;
+        Sampler sampler(sc);
+        auto gr = generate(rt.value(), sampler, prompt, args.n, stream);
+        if (!gr) return fail(gr.error());
+        result = std::move(gr.value());
+        std::fputc('\n', stdout);
+    }
+
+    const double secs = clock.seconds();
+    const size_t gen = result.tokens.size();
+    std::fprintf(stderr, "stop=%s generated=%zu tokens in %.3fs (%.1f tok/s)\n",
+                 to_string(result.reason), gen, secs,
+                 secs > 0 ? static_cast<double>(gen) / secs : 0.0);
+    return 0;
+}

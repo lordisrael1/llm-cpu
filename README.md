@@ -1,0 +1,121 @@
+# llm — a from-scratch CPU LLM inference engine
+
+A transformer inference engine in C++17, built llama.cpp-style, CPU-first, for a
+Windows laptop with no GPU. It loads frozen weights and turns a prompt into text:
+tokenize → forward pass → sample → repeat.
+
+This repo implements Phases 0–9 of *The LLM Inference Engine Bible v2* (see
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the code→ADR map), plus three
+extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
+**SuperSpec** multi-drafter speculative decoding.
+
+## What's implemented
+
+- **Llama-family architecture**: RMSNorm, RoPE (half-split), grouped-query
+  attention (GQA), SwiGLU FFN, residual stream — validated against a numpy
+  reference layer-by-layer (cosine > 0.999) with greedy output matching exactly.
+- **Hardened loaders** (untrusted-input discipline, Section 21): a custom `LEM1`
+  format and a real **GGUF v3** reader, both memory-mapped, with checked
+  arithmetic, bounds-checked offsets, capped counts, and fail-closed validation.
+- **Quantization**: Q8_0 and Q4_0 with dequantize-on-the-fly (GGUF-compatible
+  block layouts). Q8 cosine > 0.999, Q4 > 0.95 vs the F32 reference.
+- **Performance**: persistent thread pool (parallel over output rows), AVX2 FMA
+  dot product with runtime CPUID dispatch, scalar fallback. Bit-identical output
+  across thread counts (determinism = continuous race detector).
+- **Generation**: preallocated KV cache, prefill/decode loop, an explicit
+  runtime state machine, memory preflight, and a pluggable sampler
+  (greedy / temperature / top-k / top-p / min-p, seeded RNG).
+- **SuperSpec** speculative decoding (multi-drafter, adaptive-K); see below.
+- **Safe CLI**: streaming output with terminal sanitization, stdout=data /
+  stderr=commentary, UTF-8 console, `NO_COLOR`, and an exit-code taxonomy.
+
+77 unit tests, all passing and clean under AddressSanitizer.
+
+## Build (Windows, MSVC)
+
+Requires Visual Studio Build Tools 2022 (MSVC + the Windows 11 SDK component)
+and Python 3 with numpy (build-time only, for the reference model).
+
+```bat
+:: generate the tiny reference model, tokenizer, and quantized/GGUF variants
+python tools\export_weights.py
+python tools\dump_reference.py
+python tools\export_tokenizer.py
+python tools\export_quantized.py
+python tools\export_gguf.py
+
+:: build (Release) and run tests
+tools\build.cmd Release
+build\Release\unit_tests.exe
+
+:: build + run the full suite under AddressSanitizer
+tools\build.cmd Debug ASAN
+build\Debug-asan\unit_tests.exe
+```
+
+`tools\build.cmd` invokes `vcvars64.bat` and the CMake/Ninja bundled with Build
+Tools, so no separate CMake install is needed.
+
+## Run
+
+```bat
+build\Release\llm.exe --model models\tiny.lem --prompt "Hello" --n 32
+build\Release\llm.exe --model models\tiny.f32.gguf --prompt "Hello" --n 32
+
+:: SuperSpec: F32 target verifying Q8 + Q4 drafters (output == plain greedy)
+build\Release\llm.exe --model models\tiny.lem ^
+  --spec models\tiny.q8.lem --spec models\tiny.q4.lem --prompt "Hello" --n 32
+```
+
+Generated text goes to **stdout**; all stats/warnings go to **stderr**, so
+`llm ... > out.txt` yields clean text. Run `llm --help` for all flags.
+
+> Note: the bundled `models/tiny.lem` has **random, untrained weights** (it
+> exists to validate the *engine*, not to produce meaningful language). Output
+> is therefore gibberish — expected. Point the loader at a trained GGUF with a
+> matching tokenizer to get real text.
+
+## Benchmarks (this machine)
+
+Measured on the tiny model (dim=64, 2 layers, vocab=288), 12 threads, AVX2:
+
+| Path            | tok/s (approx) |
+|-----------------|----------------|
+| Plain greedy    | ~4000          |
+| GGUF F32        | ~4000          |
+| SuperSpec (2 drafters) | ~700    |
+
+These numbers are dominated by per-token overhead on a deliberately tiny model;
+they demonstrate the engine runs, not datacenter throughput. SuperSpec is slower
+here on purpose — see its note below. On a real quantized 1B model expect
+single- to low-double-digit tok/s on a laptop CPU, which is normal and usable.
+
+## SuperSpec (multi-drafter speculative decoding)
+
+Adapted from **C. Shen, R. Guo, Y. Cheng, Y. Lin, Z. Zhao, Y. Hu, S. Chen,
+X. Liu, K. Li, "SuperSpec: Enhanced Verification and Sampling for End-to-End LLM
+Speculative Decoding," IEEE HPCC 2025** (DOI 10.1109/HPCC67675.2025.00064,
+Tianjin University).
+
+This engine implements SuperSpec's **architecture and algorithms**: multiple
+drafters each with their own KV cache, an array-based batch verifier (not a
+token tree), a global-optimal sampler (commit the longest accepted prefix),
+Algorithm 1 adaptive-K / bubble controller, KV rollback via cache rewind, and
+per-round metrics.
+
+**Correctness invariant** (tested): with greedy verification, committed tokens
+are always the target's greedy continuation, so SuperSpec output is
+bit-identical to plain greedy target output for any drafter set or K.
+Multi-drafter and adaptive-K change *speed*, never the result.
+
+**Honest limitation**: the paper's wall-clock speedup comes from a GPU *batched*
+verifier forward (K positions in one pass) and custom CUDA/Triton kernels — which
+the paper does not publish. This engine decodes one token per call on CPU, so
+what carries over is the architecture, algorithms, and correctness, **not** the
+throughput (hence SuperSpec is slower here). The paper flags this gap itself.
+
+## Layout
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core library in `src/` +
+`include/engine/`, thin CLI in `app/`, build-time Python tooling in `tools/`,
+tests in `tests/`, models (gitignored) in `models/`.

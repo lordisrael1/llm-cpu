@@ -44,6 +44,7 @@ add_library(engine_core
   src/platform.cpp
   src/gguf.cpp
   src/speculative.cpp
+  src/sanitize.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
@@ -57,6 +58,10 @@ else()
   set_source_files_properties(src/ops_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
   set_source_files_properties(src/ops_avx512.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw")
 endif()
+
+# --- The CLI app (thin; ADR-016) ---
+add_executable(llm app/main.cpp)
+target_link_libraries(llm PRIVATE engine_core)
 
 # --- Tests (no external framework; ADR-017) ---
 enable_testing()
@@ -73,6 +78,7 @@ add_executable(unit_tests
   tests/test_quant.cpp
   tests/test_gguf.cpp
   tests/test_speculative.cpp
+  tests/test_sanitize.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)
