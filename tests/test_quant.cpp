@@ -178,6 +178,41 @@ TEST(quant_dequant_microbench) {
     CHECK(ms_fp16 > 0 && ms_fp32 > 0);  // both ran
 }
 
+TEST(quant_q6k_dequant_matches_reference) {
+    // Read models/q6k_test.bin: n, original floats, then Q6_K bytes (encoded by
+    // tools/export_q6k_test.py to the exact llama.cpp layout). The C++ dequant
+    // must reconstruct the original closely (Q6_K is ~6.5-bit, near lossless).
+    std::ifstream f(std::string(MODEL_DIR) + "/q6k_test.bin", std::ios::binary);
+    CHECK(f.good());
+    std::vector<uint8_t> buf((std::istreambuf_iterator<char>(f)),
+                             std::istreambuf_iterator<char>());
+    CHECK(buf.size() > 8);
+    uint32_t n;
+    std::memcpy(&n, buf.data(), 4);
+    const float* orig = reinterpret_cast<const float*>(buf.data() + 4);
+    const uint8_t* q6 = buf.data() + 4 + n * 4;
+
+    std::vector<float> deq(n);
+    dequant_q6_k(q6, deq.data(), n);
+
+    // cosine similarity to the original row.
+    double dot = 0, na = 0, nb = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        dot += deq[i] * orig[i];
+        na += deq[i] * deq[i];
+        nb += static_cast<double>(orig[i]) * orig[i];
+    }
+    double cs = dot / (std::sqrt(na) * std::sqrt(nb));
+    CHECK_CLOSE(cs, 1.0, 1e-3);  // > 0.999
+
+    // dot_q6_k must equal dequant-then-dot with an arbitrary vector.
+    std::vector<float> x(n);
+    for (uint32_t i = 0; i < n; ++i) x[i] = 0.01f * static_cast<float>(i % 13) - 0.05f;
+    double manual = 0;
+    for (uint32_t i = 0; i < n; ++i) manual += deq[i] * x[i];
+    CHECK_CLOSE(dot_q6_k(q6, x.data(), n), manual, 1e-3);
+}
+
 TEST(quant_loader_rejects_bad_block_length) {
     // Hand-build a LEM with one Q8_0 tensor whose row length (40) is not a
     // multiple of the 32-block: must be a Format error, not an OOB read.

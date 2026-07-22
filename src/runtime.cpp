@@ -124,6 +124,9 @@ void Runtime::mv_t(const Tensor& W, const float* x, float* y, int64_t out,
             case DType::Q8_0F:
                 y[o] = dot_q8_0f(W.qbytes + o * (in / QK) * Q8_0F_BLOCK_BYTES, x, in);
                 break;
+            case DType::Q6_K:
+                y[o] = dot_q6_k(W.qbytes + o * (in / QK_K) * Q6_K_BLOCK_BYTES, x, in);
+                break;
         }
     };
     if (pool_) {
@@ -161,9 +164,27 @@ Status Runtime::step(int32_t token, uint32_t abs_pos, bool want_logits,
     const float eps = hp.rms_eps;
     const float theta = hp.rope_theta;
 
-    const float* emb = ptr(*m_, "token_embd.weight");
-    std::memcpy(x_.data(), emb + static_cast<int64_t>(token) * dim,
-                sizeof(float) * dim);
+    // Embedding lookup: reconstruct the token's row. token_embd may be F32 or
+    // any supported quant type (Q6_K for tied-embedding models like Llama-3.2).
+    const Tensor* emb = wt("token_embd.weight");
+    const int64_t erow = static_cast<int64_t>(token);
+    switch (emb->type) {
+        case DType::F32:
+            std::memcpy(x_.data(), emb->data + erow * dim, sizeof(float) * dim);
+            break;
+        case DType::Q8_0:
+            dequant_q8_0(emb->qbytes + erow * (dim / QK) * Q8_0_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q4_0:
+            dequant_q4_0(emb->qbytes + erow * (dim / QK) * Q4_0_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q8_0F:
+            dequant_q8_0f(emb->qbytes + erow * (dim / QK) * Q8_0F_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q6_K:
+            dequant_q6_k(emb->qbytes + erow * (dim / QK_K) * Q6_K_BLOCK_BYTES, x_.data(), dim);
+            break;
+    }
 
     // Score Sum accumulator for this step (aggregated across layers and heads).
     if (sel)

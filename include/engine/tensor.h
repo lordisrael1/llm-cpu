@@ -13,6 +13,8 @@ enum class DType {
     Q4_0,   // 4-bit block-quantized weights, fp16 block scale (Phase 7)
     Q8_0F,  // 8-bit block-quantized, fp32 block scale (ARMv9 paper: no per-block
             // FP16->FP32 conversion in the dot loop; ~5.9% more memory)
+    Q6_K,   // 6-bit K-quant (ggml type 14): 256-value super-blocks, per-16 int8
+            // scales + fp16 super-scale. Common for token embeddings in GGUFs.
 };
 
 // Bytes per element for the dense float type. Quantized types are block-packed

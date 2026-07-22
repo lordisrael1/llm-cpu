@@ -19,6 +19,7 @@ namespace {
 constexpr uint32_t GGML_F32 = 0;
 constexpr uint32_t GGML_Q4_0 = 2;
 constexpr uint32_t GGML_Q8_0 = 8;
+constexpr uint32_t GGML_Q6_K = 14;
 
 // GGUF metadata value types.
 enum : uint32_t {
@@ -229,20 +230,21 @@ Result<Model> parse_gguf(Model model) {
             if (!checked_mul(ti.numel, 4u, &nbytes))
                 return fmt("tensor '" + ti.name + "': size overflow");
             align_req = 4;
-        } else if (ti.ggml_type == GGML_Q8_0 || ti.ggml_type == GGML_Q4_0) {
-            dt = (ti.ggml_type == GGML_Q8_0) ? DType::Q8_0 : DType::Q4_0;
-            if (ti.dim0 % QK != 0)
+        } else {
+            // Block-quantized: pick (block size, bytes per block) per type.
+            uint32_t block_size = 0, block_bytes = 0;
+            if (ti.ggml_type == GGML_Q8_0) { dt = DType::Q8_0; block_size = QK; block_bytes = Q8_0_BLOCK_BYTES; }
+            else if (ti.ggml_type == GGML_Q4_0) { dt = DType::Q4_0; block_size = QK; block_bytes = Q4_0_BLOCK_BYTES; }
+            else if (ti.ggml_type == GGML_Q6_K) { dt = DType::Q6_K; block_size = QK_K; block_bytes = Q6_K_BLOCK_BYTES; }
+            else return fmt("tensor '" + ti.name + "': unsupported ggml type " +
+                            std::to_string(ti.ggml_type));
+            if (ti.dim0 % block_size != 0)
                 return fmt("tensor '" + ti.name + "': dim0 not a multiple of " +
-                           std::to_string(QK));
-            const uint64_t block_bytes =
-                (dt == DType::Q8_0) ? Q8_0_BLOCK_BYTES : Q4_0_BLOCK_BYTES;
-            uint64_t nblocks = ti.numel / QK;
+                           std::to_string(block_size));
+            uint64_t nblocks = ti.numel / block_size;
             if (!checked_mul(nblocks, block_bytes, &nbytes))
                 return fmt("tensor '" + ti.name + "': size overflow");
             align_req = 2;
-        } else {
-            return fmt("tensor '" + ti.name + "': unsupported ggml type " +
-                       std::to_string(ti.ggml_type));
         }
 
         uint64_t abs_off = 0, end = 0;
@@ -333,6 +335,7 @@ Result<Model> parse_gguf(Model model) {
                 case DType::Q8_0:  return static_cast<size_t>(in / QK) * Q8_0_BLOCK_BYTES;
                 case DType::Q4_0:  return static_cast<size_t>(in / QK) * Q4_0_BLOCK_BYTES;
                 case DType::Q8_0F: return static_cast<size_t>(in / QK) * Q8_0F_BLOCK_BYTES;
+                case DType::Q6_K:  return static_cast<size_t>(in / QK_K) * Q6_K_BLOCK_BYTES;
             }
             return 0;
         };

@@ -92,4 +92,91 @@ float dot_q4_0(const uint8_t* blocks, const float* x, int64_t n) {
     return acc;
 }
 
+// --- Row dequantizers (fill out[n]) ---
+
+void dequant_q8_0(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK;
+    for (int64_t b = 0; b < nb; ++b) {
+        const uint8_t* blk = blocks + b * Q8_0_BLOCK_BYTES;
+        uint16_t s;
+        std::memcpy(&s, blk, 2);
+        const float scale = fp16_to_f32(s);
+        const int8_t* q = reinterpret_cast<const int8_t*>(blk + 2);
+        for (int j = 0; j < QK; ++j) out[b * QK + j] = q[j] * scale;
+    }
+}
+
+void dequant_q8_0f(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK;
+    for (int64_t b = 0; b < nb; ++b) {
+        const uint8_t* blk = blocks + b * Q8_0F_BLOCK_BYTES;
+        float scale;
+        std::memcpy(&scale, blk, 4);
+        const int8_t* q = reinterpret_cast<const int8_t*>(blk + 4);
+        for (int j = 0; j < QK; ++j) out[b * QK + j] = q[j] * scale;
+    }
+}
+
+void dequant_q4_0(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK;
+    for (int64_t b = 0; b < nb; ++b) {
+        const uint8_t* blk = blocks + b * Q4_0_BLOCK_BYTES;
+        uint16_t s;
+        std::memcpy(&s, blk, 2);
+        const float scale = fp16_to_f32(s);
+        const uint8_t* q = blk + 2;
+        for (int i = 0; i < QK / 2; ++i) {
+            out[b * QK + i] = ((q[i] & 0x0F) - 8) * scale;
+            out[b * QK + i + QK / 2] = ((q[i] >> 4) - 8) * scale;
+        }
+    }
+}
+
+// Dequantize one Q6_K super-block (256 values) into out[256]. Mirrors llama.cpp.
+static void dequant_q6_k_block(const uint8_t* blk, float* y) {
+    const uint8_t* ql = blk;
+    const uint8_t* qh = blk + 128;
+    const int8_t* sc = reinterpret_cast<const int8_t*>(blk + 128 + 64);
+    uint16_t dbits;
+    std::memcpy(&dbits, blk + 128 + 64 + 16, 2);
+    const float d = fp16_to_f32(dbits);
+
+    for (int n = 0; n < QK_K; n += 128) {
+        for (int l = 0; l < 32; ++l) {
+            const int is = l / 16;
+            const int8_t q1 = static_cast<int8_t>((ql[l + 0] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+            const int8_t q2 = static_cast<int8_t>((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+            const int8_t q3 = static_cast<int8_t>((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+            const int8_t q4 = static_cast<int8_t>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+            y[l + 0] = d * sc[is + 0] * q1;
+            y[l + 32] = d * sc[is + 2] * q2;
+            y[l + 64] = d * sc[is + 4] * q3;
+            y[l + 96] = d * sc[is + 6] * q4;
+        }
+        y += 128;
+        ql += 64;
+        qh += 32;
+        sc += 8;
+    }
+}
+
+void dequant_q6_k(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK_K;
+    for (int64_t b = 0; b < nb; ++b)
+        dequant_q6_k_block(blocks + b * Q6_K_BLOCK_BYTES, out + b * QK_K);
+}
+
+float dot_q6_k(const uint8_t* blocks, const float* x, int64_t n) {
+    assert(n % QK_K == 0);
+    const int64_t nb = n / QK_K;
+    float temp[QK_K];
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nb; ++b) {
+        dequant_q6_k_block(blocks + b * Q6_K_BLOCK_BYTES, temp);
+        const float* xb = x + b * QK_K;
+        for (int j = 0; j < QK_K; ++j) acc = std::fma(temp[j], xb[j], acc);
+    }
+    return acc;
+}
+
 }  // namespace engine
