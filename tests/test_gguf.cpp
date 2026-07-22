@@ -3,6 +3,7 @@
 #include "engine/platform.h"
 #include "engine/runtime.h"
 #include "engine/sampler.h"
+#include "engine/tokenizer.h"
 #include "test_framework.h"
 #include "ref_data.h"
 
@@ -73,6 +74,45 @@ TEST(gguf_q8_close_to_reference) {
     CHECK(rt.ok());
     auto logits = std::move(rt.value().prefill(ref.prompt).value());
     CHECK(cosine(logits, ref.logits) > 0.999);
+}
+
+TEST(gguf_embedded_tokenizer_round_trips) {
+    // The GGUF carries a gpt2-style byte-level BPE tokenizer; build it and
+    // verify encode/decode. Decoding is byte-exact (byte-level), so round-trip
+    // must reproduce arbitrary input including spaces and unicode.
+    auto mr = load_gguf(std::string(MODEL_DIR) + "/tiny.tok.gguf");
+    CHECK(mr.ok());
+    const Model& m = mr.value();
+    CHECK(m.embedded_tokenizer() != nullptr);
+    CHECK(m.embedded_tokenizer()->model_type == "gpt2");
+
+    auto tr = Tokenizer::from_gguf(m);
+    CHECK(tr.ok());
+    const Tokenizer& tok = tr.value();
+    CHECK(tok.vocab_size() == m.hp.vocab_size);
+
+    const char* cases[] = {"hello world", "the quick brown fox",
+                           "caf\xC3\xA9", "  spaces  ", "12345", ""};
+    for (const char* c : cases) {
+        std::string in = c;
+        auto ids = tok.encode(in, /*add_bos=*/false);
+        auto dec = tok.decode(ids);
+        CHECK(dec.ok());
+        CHECK(dec.value() == in);  // byte-exact round-trip
+        for (int32_t id : ids)
+            CHECK(id >= 0 && static_cast<uint32_t>(id) < tok.vocab_size());
+    }
+}
+
+TEST(gguf_embedded_tokenizer_merges_apply) {
+    // "hello" appears in the training corpus, so BPE should merge it into fewer
+    // tokens than its 5 raw bytes (proves merges are loaded and applied).
+    auto mr = load_gguf(std::string(MODEL_DIR) + "/tiny.tok.gguf");
+    CHECK(mr.ok());
+    auto tr = Tokenizer::from_gguf(mr.value());
+    CHECK(tr.ok());
+    auto ids = tr.value().encode("hello", false);
+    CHECK(ids.size() < 5);
 }
 
 TEST(gguf_load_model_sniffs_format) {

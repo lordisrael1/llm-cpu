@@ -39,11 +39,74 @@ def kv_f32(k, v):
     return gstr(k) + struct.pack("<I", 6) + struct.pack("<f", v)
 
 
+def kv_str_array(k, strings):
+    b = gstr(k) + struct.pack("<I", 9)      # ARRAY
+    b += struct.pack("<I", 8)               # elem type STRING
+    b += struct.pack("<Q", len(strings))
+    for s in strings:
+        b += gstr(s)
+    return b
+
+
+def bytes_to_unicode():
+    """GPT-2 byte -> printable codepoint bijection (matches src/tokenizer.cpp)."""
+    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {b: chr(c) for b, c in zip(bs, cs)}
+
+
+def train_gpt2_bpe(corpus, n_merges, b2u):
+    docs = [[b2u[b] for b in doc] for doc in corpus]
+    merges = []
+    for _ in range(n_merges):
+        counts = {}
+        for d in docs:
+            for i in range(len(d) - 1):
+                p = (d[i], d[i + 1])
+                counts[p] = counts.get(p, 0) + 1
+        if not counts:
+            break
+        best = max(counts, key=lambda p: (counts[p], p))
+        merges.append(best)
+        a, b = best
+        for d in docs:
+            i, out = 0, []
+            while i < len(d):
+                if i < len(d) - 1 and d[i] == a and d[i + 1] == b:
+                    out.append(a + b)
+                    i += 2
+                else:
+                    out.append(d[i])
+                    i += 1
+            d[:] = out
+    return merges
+
+
+def build_gpt2_tokenizer(n_merges):
+    b2u = bytes_to_unicode()
+    corpus = [
+        b"the quick brown fox jumps over the lazy dog",
+        b"hello world hello there hello again",
+        b"tokenization turns text into tokens",
+        "cafe naive resume elan".encode("utf-8"),
+    ]
+    merges = train_gpt2_bpe(corpus, n_merges, b2u)
+    tokens = [b2u[b] for b in range(256)] + [a + b for (a, b) in merges]
+    merge_strs = [a + " " + b for (a, b) in merges]
+    return tokens, merge_strs
+
+
 def align_up(x, a):
     return (x + a - 1) // a * a
 
 
-def build_metadata(cfg):
+def build_metadata(cfg, embed_tokenizer=False):
     kvs = [
         kv_str("general.architecture", "llama"),
         kv_u32("general.alignment", ALIGN),
@@ -58,6 +121,12 @@ def build_metadata(cfg):
         kv_u32("tokenizer.ggml.bos_token_id", cfg.bos_id),
         kv_u32("tokenizer.ggml.eos_token_id", cfg.eos_id),
     ]
+    if embed_tokenizer:
+        # vocab_size = 256 + n_merges; match the model's vocab (cfg.vocab_size).
+        tokens, merges = build_gpt2_tokenizer(cfg.vocab_size - 256)
+        kvs.append(kv_str("tokenizer.ggml.model", "gpt2"))
+        kvs.append(kv_str_array("tokenizer.ggml.tokens", tokens))
+        kvs.append(kv_str_array("tokenizer.ggml.merges", merges))
     return b"".join(kvs), len(kvs)
 
 
@@ -72,8 +141,8 @@ def tensor_raw(name, arr, quantize):
     return GGML_F32, dims, arr.tobytes()
 
 
-def write_gguf(path, cfg, W, quantize):
-    meta_bytes, kv_count = build_metadata(cfg)
+def write_gguf(path, cfg, W, quantize, embed_tokenizer=False):
+    meta_bytes, kv_count = build_metadata(cfg, embed_tokenizer)
     names = M.tensor_names(cfg)
 
     tensors = []
@@ -131,6 +200,9 @@ def main():
     p2 = os.path.join(models, "tiny.q8.gguf")
     n2 = write_gguf(p2, cfg, W, quantize=True)
     print(f"wrote {p2} ({n2} bytes)")
+    p3 = os.path.join(models, "tiny.tok.gguf")
+    n3 = write_gguf(p3, cfg, W, quantize=False, embed_tokenizer=True)
+    print(f"wrote {p3} ({n3} bytes, with embedded gpt2 tokenizer)")
 
 
 if __name__ == "__main__":

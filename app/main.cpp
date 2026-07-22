@@ -145,18 +145,27 @@ int main(int argc, char** argv) {
     if (!mr) return fail(mr.error());
     Model model = std::move(mr.value());
 
-    // Tokenizer.
-    std::string tok_path = args.tokenizer.empty()
-                               ? default_tokenizer_path(args.model)
-                               : args.tokenizer;
-    auto tr = Tokenizer::load(tok_path);
-    if (!tr) return fail(tr.error());
-    Tokenizer tok = std::move(tr.value());
-    if (tok.vocab_size() != model.hp.vocab_size)
+    // Tokenizer: prefer the GGUF-embedded vocab; otherwise load a .bin.
+    bool embedded = model.embedded_tokenizer() != nullptr;
+    auto tok_result = embedded
+                          ? Tokenizer::from_gguf(model)
+                          : Tokenizer::load(args.tokenizer.empty()
+                                                ? default_tokenizer_path(args.model)
+                                                : args.tokenizer);
+    if (!tok_result) return fail(tok_result.error());
+    Tokenizer tok = std::move(tok_result.value());
+    if (embedded) {
+        std::fprintf(stderr, "tokenizer: embedded GGUF (%s) vocab=%u\n",
+                     model.embedded_tokenizer()->model_type.c_str(),
+                     tok.vocab_size());
+        if (tok.vocab_size() < model.hp.vocab_size)
+            return fail(format_error("embedded tokenizer vocab smaller than model"));
+    } else if (tok.vocab_size() != model.hp.vocab_size) {
         return fail(format_error("tokenizer vocab (" +
                                  std::to_string(tok.vocab_size()) +
                                  ") != model vocab (" +
                                  std::to_string(model.hp.vocab_size) + ")"));
+    }
 
     // Context and threads.
     uint32_t ctx = args.ctx ? args.ctx : std::min<uint32_t>(model.hp.max_seq, 512);

@@ -75,6 +75,40 @@ Generated text goes to **stdout**; all stats/warnings go to **stderr**, so
 > is therefore gibberish — expected. Point the loader at a trained GGUF with a
 > matching tokenizer to get real text.
 
+## Running a real model from HuggingFace
+
+The engine reads only local files — no network, no API keys. To try a real model
+you download a **GGUF** in your browser and point `--model` at it. The GGUF
+reader now also parses the model's **embedded byte-level BPE tokenizer**
+(`tokenizer.ggml.*`), so no separate `--tokenizer` is needed for gpt2/llama-bpe
+models.
+
+**Which model:** pick one whose architecture matches this engine — Llama-family
+(RMSNorm, RoPE, GQA, SwiGLU, **no attention biases**) with a **byte-level BPE**
+tokenizer. The best fit:
+
+> **Llama-3.2-1B-Instruct** (GGUF, `Q8_0` or `Q4_0`) — e.g. the
+> `bartowski/Llama-3.2-1B-Instruct-GGUF` repo on HuggingFace. Small enough for a
+> laptop CPU; llama architecture; byte-level BPE tokenizer.
+
+Avoid for now: Qwen2 (has attention biases this engine doesn't implement),
+TinyLlama / Llama-2 (SentencePiece tokenizer, not byte-level BPE), and anything
+non-llama.
+
+**Honest status — two blockers, one solved:**
+1. ✅ *Tokenizer* — solved. Byte-level BPE is extracted from the GGUF and used.
+   (Caveat: the GPT-2 pretokenization regex isn't applied, so prompt encoding
+   may differ slightly from the reference on multi-word text; decoding is exact.)
+2. ⚠️ *RoPE weight permutation* — **not yet**. llama.cpp GGUFs store Q/K weights
+   permuted for llama.cpp's interleaved RoPE, while this engine uses half-split
+   (NeoX) RoPE. So a real Llama GGUF will **load and run but produce garbled
+   text** until that convention is matched (un-permute Q/K on load, or add
+   interleaved RoPE). This is the remaining step for correct real-model output.
+
+So today: real Llama byte-BPE GGUFs load and generate; output becomes *correct*
+once the RoPE-permutation step is added. I couldn't verify against a downloaded
+model in the build environment (no network) — that verification is yours to run.
+
 ## Benchmarks (this machine)
 
 Measured on the tiny model (dim=64, 2 layers, vocab=288), 12 threads, AVX2:

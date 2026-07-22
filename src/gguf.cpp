@@ -85,6 +85,8 @@ struct Meta {
     std::map<std::string, uint64_t> u;
     std::map<std::string, double> f;
     std::map<std::string, std::string> s;
+    std::vector<std::string> tokens;  // tokenizer.ggml.tokens
+    std::vector<std::string> merges;  // tokenizer.ggml.merges
 };
 
 // Reads one value of type `vtype`, capturing scalars for `key`. Returns false on
@@ -102,10 +104,16 @@ bool read_value(Reader& r, uint32_t vtype, const std::string& key, Meta* meta) {
         if (!r.u32(&elem_type) || !r.u64(&count)) return false;
         if (count > kMaxArray) return false;
         if (elem_type == GV_ARRAY) return false;  // arrays don't nest
+        // Capture the tokenizer vocab and merge list; skip other arrays.
+        std::vector<std::string>* sink = nullptr;
+        if (key == "tokenizer.ggml.tokens") sink = &meta->tokens;
+        else if (key == "tokenizer.ggml.merges") sink = &meta->merges;
+        if (sink) sink->reserve(static_cast<size_t>(count));
         for (uint64_t i = 0; i < count; ++i) {
             if (elem_type == GV_STRING) {
                 std::string tmp;
                 if (!read_str(r, &tmp)) return false;
+                if (sink) sink->push_back(std::move(tmp));
             } else {
                 const int sz = scalar_size(elem_type);
                 if (sz == 0) return false;
@@ -311,6 +319,18 @@ Result<Model> parse_gguf(Model model) {
 
     model.hp = hp;
     if (auto s = validate_llama_tensors(model); !s) return s.error();
+
+    // Capture an embedded tokenizer, if the file carries one.
+    if (!meta.tokens.empty()) {
+        EmbeddedTokenizer et;
+        et.model_type = meta.s.count("tokenizer.ggml.model")
+                            ? meta.s["tokenizer.ggml.model"] : "";
+        et.tokens = std::move(meta.tokens);
+        et.merges = std::move(meta.merges);
+        et.bos_id = hp.bos_id;
+        et.eos_id = hp.eos_id;
+        model.set_embedded_tokenizer(std::move(et));
+    }
     return Result<Model>(std::move(model));
 }
 

@@ -29,6 +29,16 @@ struct HParams {
     float rms_eps = 1e-5f;
 };
 
+// Tokenizer data embedded in a GGUF file's metadata (tokenizer.ggml.*). Present
+// only for GGUF models that carry their own vocabulary.
+struct EmbeddedTokenizer {
+    std::string model_type;            // "gpt2", "llama", "bpe", ...
+    std::vector<std::string> tokens;   // id -> token piece string
+    std::vector<std::string> merges;   // "A B" pairs, priority order (BPE)
+    int32_t bos_id = -1;
+    int32_t eos_id = -1;
+};
+
 // Owns the loaded file bytes; Tensors are views into that buffer. Move-only so
 // tensor pointers never dangle behind a copy.
 class Model {
@@ -55,6 +65,11 @@ public:
         mapping_ = std::make_unique<MappedFile>(std::move(m));
     }
 
+    void set_embedded_tokenizer(EmbeddedTokenizer&& t) {
+        embedded_tok_ = std::make_unique<EmbeddedTokenizer>(std::move(t));
+    }
+    const EmbeddedTokenizer* embedded_tokenizer() const { return embedded_tok_.get(); }
+
     // Base pointer and size of the backing bytes (owned buffer or mapping).
     const uint8_t* base() const {
         return mapping_ ? mapping_->data() : storage_.data();
@@ -66,6 +81,7 @@ public:
 private:
     std::vector<uint8_t> storage_;                 // owned bytes (LEM path)
     std::unique_ptr<MappedFile> mapping_;          // or mmapped bytes (GGUF path)
+    std::unique_ptr<EmbeddedTokenizer> embedded_tok_;  // GGUF-carried vocab
     std::unordered_map<std::string, Tensor> tensors_;
 };
 
