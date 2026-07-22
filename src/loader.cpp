@@ -49,22 +49,9 @@ Error fmt(std::string m) { return format_error(std::move(m)); }
 
 }  // namespace
 
-Result<Model> load_lem(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) return file_error("cannot open model file: " + path);
-    std::streamsize size = f.tellg();
-    if (size < 0) return file_error("cannot size model file: " + path);
-    f.seekg(0, std::ios::beg);
-
-    Model model;
-    model.storage().resize(static_cast<size_t>(size));
-    if (size > 0 &&
-        !f.read(reinterpret_cast<char*>(model.storage().data()), size)) {
-        return file_error("short read on model file: " + path);
-    }
-
-    const uint8_t* base = model.storage().data();
-    const size_t file_size = model.storage().size();
+static Result<Model> parse_lem(Model model) {
+    const uint8_t* base = model.base();
+    const size_t file_size = model.size();
     Reader r(base, file_size);
 
     // --- identity first (Section 21) ---
@@ -194,6 +181,28 @@ Result<Model> load_lem(const std::string& path) {
 
     model.hp = hp;
     return Result<Model>(std::move(model));
+}
+
+Result<Model> load_lem(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return file_error("cannot open model file: " + path);
+    std::streamsize size = f.tellg();
+    if (size < 0) return file_error("cannot size model file: " + path);
+    f.seekg(0, std::ios::beg);
+
+    Model model;
+    model.storage().resize(static_cast<size_t>(size));
+    if (size > 0 &&
+        !f.read(reinterpret_cast<char*>(model.storage().data()), size)) {
+        return file_error("short read on model file: " + path);
+    }
+    return parse_lem(std::move(model));
+}
+
+Result<Model> load_lem_from_bytes(std::vector<uint8_t> bytes) {
+    Model model;
+    model.storage() = std::move(bytes);
+    return parse_lem(std::move(model));
 }
 
 Status validate_llama_tensors(const Model& m) {

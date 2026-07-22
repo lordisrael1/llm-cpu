@@ -36,6 +36,18 @@ int32_t Sampler::sample(std::vector<float>& logits) {
     int keep = n;
     if (cfg_.top_k > 0) keep = std::min(keep, cfg_.top_k);
 
+    // Min-p: keep only tokens with prob >= min_p * max_prob. idx is sorted
+    // descending, so scan until the first token below the threshold.
+    if (cfg_.min_p > 0.0f) {
+        const float thresh = cfg_.min_p * logits[idx[0]];
+        int mp_keep = 0;
+        for (int i = 0; i < keep; ++i) {
+            if (logits[idx[i]] < thresh) break;
+            ++mp_keep;
+        }
+        keep = std::max(1, mp_keep);
+    }
+
     // Top-p (nucleus): smallest prefix whose cumulative prob reaches p.
     if (cfg_.top_p < 1.0f) {
         float cum = 0.0f;

@@ -3,10 +3,12 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "engine/platform.h"
 #include "engine/result.h"
 #include "engine/tensor.h"
 
@@ -49,9 +51,21 @@ public:
     // Loader internals populate these; not part of the public read API.
     std::vector<uint8_t>& storage() { return storage_; }
     std::unordered_map<std::string, Tensor>& tensors() { return tensors_; }
+    void set_mapping(MappedFile&& m) {
+        mapping_ = std::make_unique<MappedFile>(std::move(m));
+    }
+
+    // Base pointer and size of the backing bytes (owned buffer or mapping).
+    const uint8_t* base() const {
+        return mapping_ ? mapping_->data() : storage_.data();
+    }
+    size_t size() const {
+        return mapping_ ? mapping_->size() : storage_.size();
+    }
 
 private:
-    std::vector<uint8_t> storage_;
+    std::vector<uint8_t> storage_;                 // owned bytes (LEM path)
+    std::unique_ptr<MappedFile> mapping_;          // or mmapped bytes (GGUF path)
     std::unordered_map<std::string, Tensor> tensors_;
 };
 
@@ -59,6 +73,19 @@ private:
 // offending field or tensor. Returns a Format error for malformed files, a File
 // error for I/O problems.
 Result<Model> load_lem(const std::string& path);
+
+// Parse LEM1 from an in-memory buffer (used by the mutation-fuzz harness).
+Result<Model> load_lem_from_bytes(std::vector<uint8_t> bytes);
+
+// Parse a GGUF file via memory mapping (ADR-012). Same hardening rules
+// (ADR-020, Section 21). Off-the-shelf community models load through here.
+Result<Model> load_gguf(const std::string& path);
+
+// Parse GGUF from an in-memory buffer (fuzz harness).
+Result<Model> load_gguf_from_bytes(std::vector<uint8_t> bytes);
+
+// Load any supported model by sniffing its magic ('LEM1' or 'GGUF').
+Result<Model> load_model(const std::string& path);
 
 // Validate that all tensors a forward pass needs are present and correctly
 // shaped. Separated so the loader stays format-focused and the runtime states

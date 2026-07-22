@@ -40,6 +40,8 @@ add_library(engine_core
   src/runtime.cpp
   src/generate.cpp
   src/threadpool.cpp
+  src/platform.cpp
+  src/gguf.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
@@ -65,6 +67,7 @@ add_executable(unit_tests
   tests/test_threads.cpp
   tests/test_simd.cpp
   tests/test_quant.cpp
+  tests/test_gguf.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(engine_core PUBLIC Threads::Threads)

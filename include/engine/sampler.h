@@ -14,6 +14,7 @@ struct SamplerConfig {
     float temperature = 1.0f;  // <1 sharpens, >1 flattens
     int top_k = 0;             // 0 = disabled
     float top_p = 1.0f;        // 1 = disabled (nucleus)
+    float min_p = 0.0f;        // 0 = disabled; keep tokens with p >= min_p*p_max
     uint64_t seed = 0;
 };
 
