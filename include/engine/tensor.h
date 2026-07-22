@@ -15,6 +15,10 @@ enum class DType {
             // FP16->FP32 conversion in the dot loop; ~5.9% more memory)
     Q6_K,   // 6-bit K-quant (ggml type 14): 256-value super-blocks, per-16 int8
             // scales + fp16 super-scale. Common for token embeddings in GGUFs.
+    F16,    // half-precision (ggml type 1)
+    Q4_1,   // 4-bit, fp16 scale + fp16 min (ggml type 3): v = d*nibble + m
+    Q5_0,   // 5-bit signed (ggml type 6)
+    Q5_1,   // 5-bit, fp16 scale + fp16 min (ggml type 7)
 };
 
 // Bytes per element for the dense float type. Quantized types are block-packed

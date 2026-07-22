@@ -179,4 +179,117 @@ float dot_q6_k(const uint8_t* blocks, const float* x, int64_t n) {
     return acc;
 }
 
+// --- F16 ---
+void dequant_f16(const uint8_t* halfs, float* out, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) {
+        uint16_t h;
+        std::memcpy(&h, halfs + i * 2, 2);
+        out[i] = fp16_to_f32(h);
+    }
+}
+float dot_f16(const uint8_t* halfs, const float* x, int64_t n) {
+    float acc = 0.0f;
+    for (int64_t i = 0; i < n; ++i) {
+        uint16_t h;
+        std::memcpy(&h, halfs + i * 2, 2);
+        acc = std::fma(fp16_to_f32(h), x[i], acc);
+    }
+    return acc;
+}
+
+// --- Q4_1: v = d*nibble + m ---
+void dequant_q4_1(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK;
+    for (int64_t b = 0; b < nb; ++b) {
+        const uint8_t* blk = blocks + b * Q4_1_BLOCK_BYTES;
+        uint16_t ds, ms;
+        std::memcpy(&ds, blk, 2);
+        std::memcpy(&ms, blk + 2, 2);
+        const float d = fp16_to_f32(ds), m = fp16_to_f32(ms);
+        const uint8_t* qs = blk + 4;
+        for (int i = 0; i < QK / 2; ++i) {
+            out[b * QK + i] = (qs[i] & 0x0F) * d + m;
+            out[b * QK + i + QK / 2] = (qs[i] >> 4) * d + m;
+        }
+    }
+}
+float dot_q4_1(const uint8_t* blocks, const float* x, int64_t n) {
+    float temp[QK];
+    const int64_t nb = n / QK;
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nb; ++b) {
+        dequant_q4_1(blocks + b * Q4_1_BLOCK_BYTES, temp, QK);
+        const float* xb = x + b * QK;
+        for (int j = 0; j < QK; ++j) acc = std::fma(temp[j], xb[j], acc);
+    }
+    return acc;
+}
+
+// --- Q5_0: 5-bit signed, v = d*(q-16) ---
+void dequant_q5_0(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK;
+    for (int64_t b = 0; b < nb; ++b) {
+        const uint8_t* blk = blocks + b * Q5_0_BLOCK_BYTES;
+        uint16_t ds;
+        std::memcpy(&ds, blk, 2);
+        const float d = fp16_to_f32(ds);
+        uint32_t qh;
+        std::memcpy(&qh, blk + 2, 4);
+        const uint8_t* qs = blk + 6;
+        for (int j = 0; j < QK / 2; ++j) {
+            const uint8_t xh0 = static_cast<uint8_t>((qh >> (j + 0)) << 4) & 0x10;
+            const uint8_t xh1 = static_cast<uint8_t>(qh >> (j + 12)) & 0x10;
+            const int x0 = ((qs[j] & 0x0F) | xh0) - 16;
+            const int x1 = ((qs[j] >> 4) | xh1) - 16;
+            out[b * QK + j] = x0 * d;
+            out[b * QK + j + QK / 2] = x1 * d;
+        }
+    }
+}
+float dot_q5_0(const uint8_t* blocks, const float* x, int64_t n) {
+    float temp[QK];
+    const int64_t nb = n / QK;
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nb; ++b) {
+        dequant_q5_0(blocks + b * Q5_0_BLOCK_BYTES, temp, QK);
+        const float* xb = x + b * QK;
+        for (int j = 0; j < QK; ++j) acc = std::fma(temp[j], xb[j], acc);
+    }
+    return acc;
+}
+
+// --- Q5_1: v = d*q + m (q 5-bit unsigned) ---
+void dequant_q5_1(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK;
+    for (int64_t b = 0; b < nb; ++b) {
+        const uint8_t* blk = blocks + b * Q5_1_BLOCK_BYTES;
+        uint16_t ds, ms;
+        std::memcpy(&ds, blk, 2);
+        std::memcpy(&ms, blk + 2, 2);
+        const float d = fp16_to_f32(ds), m = fp16_to_f32(ms);
+        uint32_t qh;
+        std::memcpy(&qh, blk + 4, 4);
+        const uint8_t* qs = blk + 8;
+        for (int j = 0; j < QK / 2; ++j) {
+            const uint8_t xh0 = static_cast<uint8_t>((qh >> (j + 0)) << 4) & 0x10;
+            const uint8_t xh1 = static_cast<uint8_t>(qh >> (j + 12)) & 0x10;
+            const int x0 = (qs[j] & 0x0F) | xh0;
+            const int x1 = (qs[j] >> 4) | xh1;
+            out[b * QK + j] = x0 * d + m;
+            out[b * QK + j + QK / 2] = x1 * d + m;
+        }
+    }
+}
+float dot_q5_1(const uint8_t* blocks, const float* x, int64_t n) {
+    float temp[QK];
+    const int64_t nb = n / QK;
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nb; ++b) {
+        dequant_q5_1(blocks + b * Q5_1_BLOCK_BYTES, temp, QK);
+        const float* xb = x + b * QK;
+        for (int j = 0; j < QK; ++j) acc = std::fma(temp[j], xb[j], acc);
+    }
+    return acc;
+}
+
 }  // namespace engine

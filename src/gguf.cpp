@@ -17,7 +17,11 @@ namespace {
 
 // GGML tensor types we support.
 constexpr uint32_t GGML_F32 = 0;
+constexpr uint32_t GGML_F16 = 1;
 constexpr uint32_t GGML_Q4_0 = 2;
+constexpr uint32_t GGML_Q4_1 = 3;
+constexpr uint32_t GGML_Q5_0 = 6;
+constexpr uint32_t GGML_Q5_1 = 7;
 constexpr uint32_t GGML_Q8_0 = 8;
 constexpr uint32_t GGML_Q6_K = 14;
 
@@ -235,6 +239,10 @@ Result<Model> parse_gguf(Model model) {
             uint32_t block_size = 0, block_bytes = 0;
             if (ti.ggml_type == GGML_Q8_0) { dt = DType::Q8_0; block_size = QK; block_bytes = Q8_0_BLOCK_BYTES; }
             else if (ti.ggml_type == GGML_Q4_0) { dt = DType::Q4_0; block_size = QK; block_bytes = Q4_0_BLOCK_BYTES; }
+            else if (ti.ggml_type == GGML_Q4_1) { dt = DType::Q4_1; block_size = QK; block_bytes = Q4_1_BLOCK_BYTES; }
+            else if (ti.ggml_type == GGML_Q5_0) { dt = DType::Q5_0; block_size = QK; block_bytes = Q5_0_BLOCK_BYTES; }
+            else if (ti.ggml_type == GGML_Q5_1) { dt = DType::Q5_1; block_size = QK; block_bytes = Q5_1_BLOCK_BYTES; }
+            else if (ti.ggml_type == GGML_F16)  { dt = DType::F16;  block_size = 1;  block_bytes = 2; }
             else if (ti.ggml_type == GGML_Q6_K) { dt = DType::Q6_K; block_size = QK_K; block_bytes = Q6_K_BLOCK_BYTES; }
             else return fmt("tensor '" + ti.name + "': unsupported ggml type " +
                             std::to_string(ti.ggml_type));
@@ -336,6 +344,10 @@ Result<Model> parse_gguf(Model model) {
                 case DType::Q4_0:  return static_cast<size_t>(in / QK) * Q4_0_BLOCK_BYTES;
                 case DType::Q8_0F: return static_cast<size_t>(in / QK) * Q8_0F_BLOCK_BYTES;
                 case DType::Q6_K:  return static_cast<size_t>(in / QK_K) * Q6_K_BLOCK_BYTES;
+                case DType::F16:   return static_cast<size_t>(in) * 2;
+                case DType::Q4_1:  return static_cast<size_t>(in / QK) * Q4_1_BLOCK_BYTES;
+                case DType::Q5_0:  return static_cast<size_t>(in / QK) * Q5_0_BLOCK_BYTES;
+                case DType::Q5_1:  return static_cast<size_t>(in / QK) * Q5_1_BLOCK_BYTES;
             }
             return 0;
         };

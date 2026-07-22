@@ -127,6 +127,18 @@ void Runtime::mv_t(const Tensor& W, const float* x, float* y, int64_t out,
             case DType::Q6_K:
                 y[o] = dot_q6_k(W.qbytes + o * (in / QK_K) * Q6_K_BLOCK_BYTES, x, in);
                 break;
+            case DType::F16:
+                y[o] = dot_f16(W.qbytes + o * in * 2, x, in);
+                break;
+            case DType::Q4_1:
+                y[o] = dot_q4_1(W.qbytes + o * (in / QK) * Q4_1_BLOCK_BYTES, x, in);
+                break;
+            case DType::Q5_0:
+                y[o] = dot_q5_0(W.qbytes + o * (in / QK) * Q5_0_BLOCK_BYTES, x, in);
+                break;
+            case DType::Q5_1:
+                y[o] = dot_q5_1(W.qbytes + o * (in / QK) * Q5_1_BLOCK_BYTES, x, in);
+                break;
         }
     };
     if (pool_) {
@@ -183,6 +195,18 @@ Status Runtime::step(int32_t token, uint32_t abs_pos, bool want_logits,
             break;
         case DType::Q6_K:
             dequant_q6_k(emb->qbytes + erow * (dim / QK_K) * Q6_K_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::F16:
+            dequant_f16(emb->qbytes + erow * dim * 2, x_.data(), dim);
+            break;
+        case DType::Q4_1:
+            dequant_q4_1(emb->qbytes + erow * (dim / QK) * Q4_1_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q5_0:
+            dequant_q5_0(emb->qbytes + erow * (dim / QK) * Q5_0_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q5_1:
+            dequant_q5_1(emb->qbytes + erow * (dim / QK) * Q5_1_BLOCK_BYTES, x_.data(), dim);
             break;
     }
 
