@@ -37,6 +37,7 @@ add_library(engine_core
   src/sampler.cpp
   src/runtime.cpp
   src/generate.cpp
+  src/threadpool.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC engine_flags)
@@ -51,7 +52,10 @@ add_executable(unit_tests
   tests/test_forward.cpp
   tests/test_tokenizer.cpp
   tests/test_generation.cpp
+  tests/test_threads.cpp
 )
+find_package(Threads REQUIRED)
+target_link_libraries(engine_core PUBLIC Threads::Threads)
 target_link_libraries(unit_tests PRIVATE engine_core)
 target_compile_definitions(unit_tests PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models")
 add_test(NAME unit COMMAND unit_tests)

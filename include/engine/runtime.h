@@ -11,6 +11,7 @@
 #include "engine/kv_cache.h"
 #include "engine/model.h"
 #include "engine/result.h"
+#include "engine/threadpool.h"
 
 namespace engine {
 
@@ -34,8 +35,10 @@ Status preflight_memory(const HParams& hp, uint32_t ctx, uint64_t weights_bytes,
 
 class Runtime {
 public:
-    // ctx in [1, max_seq]. Validates the model's tensors up front.
-    static Result<Runtime> create(const Model& m, uint32_t ctx);
+    // ctx in [1, max_seq]. Validates the model's tensors up front. n_threads>=1
+    // builds a persistent pool (ADR-009); 1 runs fully serial.
+    static Result<Runtime> create(const Model& m, uint32_t ctx,
+                                  unsigned n_threads = 1);
 
     Runtime(Runtime&&) = default;
     Runtime& operator=(Runtime&&) = default;
@@ -62,10 +65,12 @@ public:
     bool stop_requested() const { return stop_->load(); }
 
 private:
-    Runtime(const Model& m, uint32_t ctx);
+    Runtime(const Model& m, uint32_t ctx, unsigned n_threads);
     // The single per-token code path; writes cache at `position`.
     Status step(int32_t token, uint32_t position, bool want_logits,
                 std::vector<float>& logits_out);
+    // Matvec y[o]=dot(W[o,:],x); parallel over output rows when a pool exists.
+    void mv(const float* W, const float* x, float* y, int64_t out, int64_t in);
 
     const Model* m_ = nullptr;
     uint32_t ctx_ = 0;
@@ -73,6 +78,7 @@ private:
     RunState state_ = RunState::Idle;
     std::unique_ptr<std::atomic<bool>> stop_;
     std::unique_ptr<KVCache> kv_;
+    std::unique_ptr<ThreadPool> pool_;  // null when single-threaded
 
     // Reused activation arena (no hot-path allocation).
     std::vector<float> x_, xn_, q_, kbuf_, vbuf_, attn_, scores_, gate_, up_,

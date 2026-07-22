@@ -45,11 +45,12 @@ Status preflight_memory(const HParams& hp, uint32_t ctx, uint64_t weights_bytes,
     return Status::ok_status();
 }
 
-Runtime::Runtime(const Model& m, uint32_t ctx)
+Runtime::Runtime(const Model& m, uint32_t ctx, unsigned n_threads)
     : m_(&m), ctx_(ctx), stop_(std::make_unique<std::atomic<bool>>(false)) {
     const HParams& hp = m.hp;
     const uint32_t kv_dim = hp.n_kv_heads * hp.head_dim;
     kv_ = std::make_unique<KVCache>(hp.n_layers, ctx, kv_dim);
+    if (n_threads > 1) pool_ = std::make_unique<ThreadPool>(n_threads);
 
     const int dim = static_cast<int>(hp.dim);
     const int qd = static_cast<int>(hp.n_heads) * static_cast<int>(hp.head_dim);
@@ -67,13 +68,28 @@ Runtime::Runtime(const Model& m, uint32_t ctx)
     xf_.assign(dim, 0.0f);
 }
 
-Result<Runtime> Runtime::create(const Model& m, uint32_t ctx) {
+Result<Runtime> Runtime::create(const Model& m, uint32_t ctx,
+                                unsigned n_threads) {
     if (auto s = validate_llama_tensors(m); !s) return s.error();
     if (ctx == 0 || ctx > m.hp.max_seq)
         return usage_error("context " + std::to_string(ctx) +
                            " out of range [1, " + std::to_string(m.hp.max_seq) +
                            "]");
-    return Result<Runtime>(Runtime(m, ctx));
+    if (n_threads < 1) n_threads = 1;
+    return Result<Runtime>(Runtime(m, ctx, n_threads));
+}
+
+// Parallel over output rows; each row is computed entirely by one unit in the
+// same order, so results are bit-identical to the serial path (ADR-019/024).
+void Runtime::mv(const float* W, const float* x, float* y, int64_t out,
+                 int64_t in) {
+    if (pool_) {
+        pool_->parallel_for(out, [&](int64_t b, int64_t e) {
+            for (int64_t o = b; o < e; ++o) y[o] = dot_scalar(W + o * in, x, in);
+        });
+    } else {
+        matvec(W, x, y, out, in);
+    }
 }
 
 // The single per-token code path (Section 23). Reads the cache for positions
@@ -109,9 +125,9 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
         const float* wo = ptr(*m_, p + "attn_output.weight");
 
         rmsnorm(x_.data(), an, xn_.data(), dim, eps);
-        matvec(wq, xn_.data(), q_.data(), qd, dim);
-        matvec(wk, xn_.data(), kbuf_.data(), nKV * hd, dim);
-        matvec(wv, xn_.data(), vbuf_.data(), nKV * hd, dim);
+        mv(wq, xn_.data(), q_.data(), qd, dim);
+        mv(wk, xn_.data(), kbuf_.data(), nKV * hd, dim);
+        mv(wv, xn_.data(), vbuf_.data(), nKV * hd, dim);
 
         for (int h = 0; h < nH; ++h)
             rope_inplace(&q_[h * hd], static_cast<int>(position), hd, theta);
@@ -142,7 +158,7 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
             }
         }
 
-        matvec(wo, attn_.data(), tmp_.data(), dim, qd);
+        mv(wo, attn_.data(), tmp_.data(), dim, qd);
         for (int d = 0; d < dim; ++d) x_[d] += tmp_[d];
 
         const float* fn = ptr(*m_, p + "ffn_norm.weight");
@@ -150,10 +166,10 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
         const float* wu = ptr(*m_, p + "ffn_up.weight");
         const float* wd = ptr(*m_, p + "ffn_down.weight");
         rmsnorm(x_.data(), fn, xn_.data(), dim, eps);
-        matvec(wg, xn_.data(), gate_.data(), hidden, dim);
-        matvec(wu, xn_.data(), up_.data(), hidden, dim);
+        mv(wg, xn_.data(), gate_.data(), hidden, dim);
+        mv(wu, xn_.data(), up_.data(), hidden, dim);
         for (int j = 0; j < hidden; ++j) gate_[j] = silu(gate_[j]) * up_[j];
-        matvec(wd, gate_.data(), tmp_.data(), dim, hidden);
+        mv(wd, gate_.data(), tmp_.data(), dim, hidden);
         for (int d = 0; d < dim; ++d) x_[d] += tmp_[d];
     }
 
@@ -163,7 +179,7 @@ Status Runtime::step(int32_t token, uint32_t position, bool want_logits,
         const float* ow = ptr(*m_, "output.weight");
         const int vocab = static_cast<int>(hp.vocab_size);
         logits_out.assign(vocab, 0.0f);
-        matvec(ow, xf_.data(), logits_out.data(), vocab, dim);
+        mv(ow, xf_.data(), logits_out.data(), vocab, dim);
         if (!all_finite(logits_out.data(), vocab))
             return internal_error("non-finite logits");
     }
