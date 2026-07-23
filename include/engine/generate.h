@@ -31,4 +31,20 @@ Result<GenResult> generate(Runtime& rt, Sampler& sampler,
                            const std::function<void(int32_t)>& on_token = {},
                            const std::vector<int32_t>& stop_ids = {});
 
+// Perplexity evaluation: how well the model predicts a fixed token stream.
+struct PplResult {
+    double nll_sum = 0.0;       // total negative log-likelihood, nats
+    uint64_t n_predicted = 0;   // number of scored next-token predictions
+    double ppl() const;         // exp(nll_sum / n_predicted)
+};
+
+// Chunked perplexity (llama.cpp convention): the stream is split into
+// non-overlapping windows of `ctx` tokens, each evaluated with a fresh KV
+// cache; the first token of each window is context only, never scored.
+// `progress` (optional) is called after each window with (scored, total).
+Result<PplResult> perplexity(
+    const Model& m, const std::vector<int32_t>& tokens, uint32_t ctx,
+    unsigned n_threads,
+    const std::function<void(uint64_t, uint64_t)>& progress = {});
+
 }  // namespace engine

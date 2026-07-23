@@ -213,6 +213,50 @@ TEST(quant_q6k_dequant_matches_reference) {
     CHECK_CLOSE(dot_q6_k(q6, x.data(), n), manual, 1e-3);
 }
 
+// Shared body for the Q4_K/Q5_K vector tests: read models/<file> (written by
+// tools/export_q6k_test.py in the exact llama.cpp layout), dequantize, check
+// cosine vs the original floats, and check dot == dequant-then-dot.
+static void check_k_quant_vector(const char* file, double cos_tol,
+                                 void (*dequant)(const uint8_t*, float*, int64_t),
+                                 float (*dotfn)(const uint8_t*, const float*, int64_t)) {
+    std::ifstream f(std::string(MODEL_DIR) + "/" + file, std::ios::binary);
+    CHECK(f.good());
+    std::vector<uint8_t> buf((std::istreambuf_iterator<char>(f)),
+                             std::istreambuf_iterator<char>());
+    CHECK(buf.size() > 8);
+    uint32_t n;
+    std::memcpy(&n, buf.data(), 4);
+    const float* orig = reinterpret_cast<const float*>(buf.data() + 4);
+    const uint8_t* q = buf.data() + 4 + n * 4;
+
+    std::vector<float> deq(n);
+    dequant(q, deq.data(), n);
+
+    double dot = 0, na = 0, nb = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        dot += deq[i] * orig[i];
+        na += deq[i] * deq[i];
+        nb += static_cast<double>(orig[i]) * orig[i];
+    }
+    CHECK_CLOSE(dot / (std::sqrt(na) * std::sqrt(nb)), 1.0, cos_tol);
+
+    std::vector<float> x(n);
+    for (uint32_t i = 0; i < n; ++i) x[i] = 0.01f * static_cast<float>(i % 13) - 0.05f;
+    double manual = 0;
+    for (uint32_t i = 0; i < n; ++i) manual += deq[i] * x[i];
+    CHECK_CLOSE(dotfn(q, x.data(), n), manual, 1e-3);
+}
+
+TEST(quant_q4k_dequant_matches_reference) {
+    // Q4_K is 4-bit affine (scale+min per 32): coarser than Q6_K, so a looser
+    // cosine bound (~0.996 predicted for N(0, 0.1) data).
+    check_k_quant_vector("q4k_test.bin", 1e-2, dequant_q4_k, dot_q4_k);
+}
+
+TEST(quant_q5k_dequant_matches_reference) {
+    check_k_quant_vector("q5k_test.bin", 3e-3, dequant_q5_k, dot_q5_k);
+}
+
 TEST(quant_loader_rejects_bad_block_length) {
     // Hand-build a LEM with one Q8_0 tensor whose row length (40) is not a
     // multiple of the 32-block: must be a Format error, not an OOB read.

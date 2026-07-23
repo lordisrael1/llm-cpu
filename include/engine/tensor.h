@@ -19,6 +19,9 @@ enum class DType {
     Q4_1,   // 4-bit, fp16 scale + fp16 min (ggml type 3): v = d*nibble + m
     Q5_0,   // 5-bit signed (ggml type 6)
     Q5_1,   // 5-bit, fp16 scale + fp16 min (ggml type 7)
+    Q4_K,   // 4-bit K-quant (ggml type 12): 256-value super-blocks, 8 sub-blocks
+            // with 6-bit scale+min pairs. The mainstream Q4_K_M format.
+    Q5_K,   // 5-bit K-quant (ggml type 13): Q4_K + per-value 5th bit
 };
 
 // Bytes per element for the dense float type. Quantized types are block-packed

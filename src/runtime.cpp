@@ -139,6 +139,12 @@ void Runtime::mv_t(const Tensor& W, const float* x, float* y, int64_t out,
             case DType::Q5_1:
                 y[o] = dot_q5_1(W.qbytes + o * (in / QK) * Q5_1_BLOCK_BYTES, x, in);
                 break;
+            case DType::Q4_K:
+                y[o] = dot_q4_k(W.qbytes + o * (in / QK_K) * Q4_K_BLOCK_BYTES, x, in);
+                break;
+            case DType::Q5_K:
+                y[o] = dot_q5_k(W.qbytes + o * (in / QK_K) * Q5_K_BLOCK_BYTES, x, in);
+                break;
         }
     };
     if (pool_) {
@@ -207,6 +213,12 @@ Status Runtime::step(int32_t token, uint32_t abs_pos, bool want_logits,
             break;
         case DType::Q5_1:
             dequant_q5_1(emb->qbytes + erow * (dim / QK) * Q5_1_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q4_K:
+            dequant_q4_k(emb->qbytes + erow * (dim / QK_K) * Q4_K_BLOCK_BYTES, x_.data(), dim);
+            break;
+        case DType::Q5_K:
+            dequant_q5_k(emb->qbytes + erow * (dim / QK_K) * Q5_K_BLOCK_BYTES, x_.data(), dim);
             break;
     }
 

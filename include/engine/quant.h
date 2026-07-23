@@ -18,6 +18,11 @@ constexpr int Q8_0F_BLOCK_BYTES = 4 + QK;      // 36: fp32 scale + 32 int8
 constexpr int QK_K = 256;              // K-quant super-block size
 // Q6_K: ql[128] (low 4 bits) + qh[64] (high 2 bits) + scales[16] int8 + fp16 d.
 constexpr int Q6_K_BLOCK_BYTES = 128 + 64 + 16 + 2;  // 210
+// Q4_K: fp16 d + fp16 dmin + scales[12] (6-bit packed) + qs[128] nibbles.
+// v = d*sc*q - dmin*m per 32-value sub-block (8 sub-blocks per super-block).
+constexpr int Q4_K_BLOCK_BYTES = 2 + 2 + 12 + QK_K / 2;             // 144
+// Q5_K: Q4_K layout + qh[32] holding each value's 5th bit.
+constexpr int Q5_K_BLOCK_BYTES = 2 + 2 + 12 + QK_K / 8 + QK_K / 2;  // 176
 
 // Legacy quant blocks (32 values each).
 constexpr int Q4_1_BLOCK_BYTES = 2 + 2 + QK / 2;      // 20: fp16 d, fp16 m, 16 nibble
@@ -33,6 +38,8 @@ float dot_q8_0(const uint8_t* blocks, const float* x, int64_t n);
 float dot_q4_0(const uint8_t* blocks, const float* x, int64_t n);
 float dot_q8_0f(const uint8_t* blocks, const float* x, int64_t n);  // fp32 scale
 float dot_q6_k(const uint8_t* blocks, const float* x, int64_t n);   // K-quant
+float dot_q4_k(const uint8_t* blocks, const float* x, int64_t n);   // K-quant
+float dot_q5_k(const uint8_t* blocks, const float* x, int64_t n);   // K-quant
 float dot_f16(const uint8_t* halfs, const float* x, int64_t n);
 float dot_q4_1(const uint8_t* blocks, const float* x, int64_t n);
 float dot_q5_0(const uint8_t* blocks, const float* x, int64_t n);
@@ -44,6 +51,8 @@ void dequant_q8_0(const uint8_t* blocks, float* out, int64_t n);
 void dequant_q4_0(const uint8_t* blocks, float* out, int64_t n);
 void dequant_q8_0f(const uint8_t* blocks, float* out, int64_t n);
 void dequant_q6_k(const uint8_t* blocks, float* out, int64_t n);
+void dequant_q4_k(const uint8_t* blocks, float* out, int64_t n);
+void dequant_q5_k(const uint8_t* blocks, float* out, int64_t n);
 void dequant_f16(const uint8_t* halfs, float* out, int64_t n);
 void dequant_q4_1(const uint8_t* blocks, float* out, int64_t n);
 void dequant_q5_0(const uint8_t* blocks, float* out, int64_t n);

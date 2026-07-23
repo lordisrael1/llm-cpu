@@ -179,6 +179,109 @@ float dot_q6_k(const uint8_t* blocks, const float* x, int64_t n) {
     return acc;
 }
 
+// Q4_K/Q5_K share a 6-bit packed scale/min table: 8 (scale, min) pairs per
+// super-block, one pair per 32-value sub-block. Layout mirrors llama.cpp's
+// get_scale_min_k4.
+static void get_scale_min_k4(int j, const uint8_t* q, uint8_t* d, uint8_t* m) {
+    if (j < 4) {
+        *d = q[j] & 63;
+        *m = q[j + 4] & 63;
+    } else {
+        *d = static_cast<uint8_t>((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
+        *m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
+// Dequantize one Q4_K super-block (256 values): v = d*sc*q - dmin*m.
+static void dequant_q4_k_block(const uint8_t* blk, float* y) {
+    uint16_t dbits, mbits;
+    std::memcpy(&dbits, blk, 2);
+    std::memcpy(&mbits, blk + 2, 2);
+    const float d = fp16_to_f32(dbits);
+    const float dmin = fp16_to_f32(mbits);
+    const uint8_t* scales = blk + 4;
+    const uint8_t* q = blk + 16;
+    int is = 0;
+    for (int j = 0; j < QK_K; j += 64) {
+        uint8_t sc, m;
+        get_scale_min_k4(is + 0, scales, &sc, &m);
+        const float d1 = d * sc, m1 = dmin * m;
+        get_scale_min_k4(is + 1, scales, &sc, &m);
+        const float d2 = d * sc, m2 = dmin * m;
+        for (int l = 0; l < 32; ++l) *y++ = d1 * (q[l] & 0xF) - m1;
+        for (int l = 0; l < 32; ++l) *y++ = d2 * (q[l] >> 4) - m2;
+        q += 32;
+        is += 2;
+    }
+}
+
+void dequant_q4_k(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK_K;
+    for (int64_t b = 0; b < nb; ++b)
+        dequant_q4_k_block(blocks + b * Q4_K_BLOCK_BYTES, out + b * QK_K);
+}
+
+float dot_q4_k(const uint8_t* blocks, const float* x, int64_t n) {
+    assert(n % QK_K == 0);
+    const int64_t nb = n / QK_K;
+    float temp[QK_K];
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nb; ++b) {
+        dequant_q4_k_block(blocks + b * Q4_K_BLOCK_BYTES, temp);
+        const float* xb = x + b * QK_K;
+        for (int j = 0; j < QK_K; ++j) acc = std::fma(temp[j], xb[j], acc);
+    }
+    return acc;
+}
+
+// Dequantize one Q5_K super-block: Q4_K plus a 5th bit per value from qh.
+static void dequant_q5_k_block(const uint8_t* blk, float* y) {
+    uint16_t dbits, mbits;
+    std::memcpy(&dbits, blk, 2);
+    std::memcpy(&mbits, blk + 2, 2);
+    const float d = fp16_to_f32(dbits);
+    const float dmin = fp16_to_f32(mbits);
+    const uint8_t* scales = blk + 4;
+    const uint8_t* qh = blk + 16;
+    const uint8_t* ql = blk + 16 + QK_K / 8;
+    int is = 0;
+    uint8_t u1 = 1, u2 = 2;
+    for (int j = 0; j < QK_K; j += 64) {
+        uint8_t sc, m;
+        get_scale_min_k4(is + 0, scales, &sc, &m);
+        const float d1 = d * sc, m1 = dmin * m;
+        get_scale_min_k4(is + 1, scales, &sc, &m);
+        const float d2 = d * sc, m2 = dmin * m;
+        for (int l = 0; l < 32; ++l)
+            *y++ = d1 * ((ql[l] & 0xF) + ((qh[l] & u1) ? 16 : 0)) - m1;
+        for (int l = 0; l < 32; ++l)
+            *y++ = d2 * ((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - m2;
+        ql += 32;
+        is += 2;
+        u1 <<= 2;
+        u2 <<= 2;
+    }
+}
+
+void dequant_q5_k(const uint8_t* blocks, float* out, int64_t n) {
+    const int64_t nb = n / QK_K;
+    for (int64_t b = 0; b < nb; ++b)
+        dequant_q5_k_block(blocks + b * Q5_K_BLOCK_BYTES, out + b * QK_K);
+}
+
+float dot_q5_k(const uint8_t* blocks, const float* x, int64_t n) {
+    assert(n % QK_K == 0);
+    const int64_t nb = n / QK_K;
+    float temp[QK_K];
+    float acc = 0.0f;
+    for (int64_t b = 0; b < nb; ++b) {
+        dequant_q5_k_block(blocks + b * Q5_K_BLOCK_BYTES, temp);
+        const float* xb = x + b * QK_K;
+        for (int j = 0; j < QK_K; ++j) acc = std::fma(temp[j], xb[j], acc);
+    }
+    return acc;
+}
+
 // --- F16 ---
 void dequant_f16(const uint8_t* halfs, float* out, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {

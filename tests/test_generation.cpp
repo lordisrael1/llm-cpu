@@ -5,6 +5,7 @@
 #include "test_framework.h"
 #include "ref_data.h"
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -153,6 +154,29 @@ TEST(sampler_min_p_filters_tail) {
         // indices 0,1,2,4 must never be selected.
         CHECK(t == 3 || t == 5);
     }
+}
+
+TEST(perplexity_scores_token_stream) {
+    Model m = load_model();
+    std::vector<int32_t> toks = {256, 72, 101, 108, 108, 111, 32, 119, 111, 114};
+
+    // One window: 9 predictions (first token is context only), finite ppl > 0.
+    auto r = perplexity(m, toks, m.hp.max_seq, /*n_threads=*/1);
+    CHECK(r.ok());
+    CHECK(r.value().n_predicted == toks.size() - 1);
+    CHECK(r.value().ppl() > 0.0 && std::isfinite(r.value().ppl()));
+
+    // Chunked (ctx=5): same total predictions minus one per extra window start,
+    // and deterministic across runs.
+    auto c1 = perplexity(m, toks, 5, 1);
+    auto c2 = perplexity(m, toks, 5, 1);
+    CHECK(c1.ok() && c2.ok());
+    CHECK(c1.value().n_predicted == 8);  // windows [0..4], [5..9] -> 4 + 4
+    CHECK(c1.value().nll_sum == c2.value().nll_sum);
+
+    // Hostile inputs: too-short stream and out-of-range ids are defined errors.
+    CHECK(!perplexity(m, {256}, 5, 1).ok());
+    CHECK(!perplexity(m, {256, 100000}, 5, 1).ok());
 }
 
 TEST(preflight_refuses_over_budget) {

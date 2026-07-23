@@ -43,7 +43,7 @@ extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
 |---|---|
 | Windows x64 (binary release) | macOS / Linux release binaries |
 | Llama-family GGUF (Llama 3.x incl. tied embeddings) | Qwen, Mistral, Gemma, Phi architectures |
-| F32, F16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q6_K tensors | Q4_K / Q5_K and other K-quants |
+| F32, F16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K tensors (incl. **Q4_K_M** files) | Q2_K / Q3_K, IQ-quants |
 | Text generation + Llama-3 chat template | Vision, embeddings, batched serving |
 
 ## What's implemented
@@ -55,7 +55,11 @@ extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
   format and a real **GGUF v3** reader, both memory-mapped, with checked
   arithmetic, bounds-checked offsets, capped counts, and fail-closed validation.
 - **Quantization**: Q8_0 and Q4_0 with dequantize-on-the-fly (GGUF-compatible
-  block layouts). Q8 cosine > 0.999, Q4 > 0.95 vs the F32 reference.
+  block layouts). Q8 cosine > 0.999, Q4 > 0.95 vs the F32 reference. K-quants
+  (Q4_K / Q5_K / Q6_K) for real GGUFs — Q4_K_M, the most common quant on
+  Hugging Face, loads and runs.
+- **Perplexity harness** (`--perplexity FILE`): chunked next-token perplexity
+  over a text file, for objective quality comparison across quant levels.
 - **Performance**: persistent thread pool (parallel over output rows), AVX2 FMA
   dot product with runtime CPUID dispatch, scalar fallback. Bit-identical output
   across thread counts (determinism = continuous race detector).
@@ -66,7 +70,7 @@ extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
 - **Safe CLI**: streaming output with terminal sanitization, stdout=data /
   stderr=commentary, UTF-8 console, `NO_COLOR`, and an exit-code taxonomy.
 
-97 unit tests, all passing and clean under AddressSanitizer.
+100 unit tests, all passing and clean under AddressSanitizer.
 
 ## Build (Windows, MSVC)
 
@@ -137,7 +141,7 @@ models.
 (RMSNorm, RoPE, GQA, SwiGLU, **no attention biases**) with a **byte-level BPE**
 tokenizer. The best fit:
 
-> **Llama-3.2-1B-Instruct** (GGUF, `Q8_0` or `Q4_0`) — e.g. the
+> **Llama-3.2-1B-Instruct** (GGUF, `Q4_K_M`, `Q8_0`, or `Q4_0`) — e.g. the
 > `bartowski/Llama-3.2-1B-Instruct-GGUF` repo on HuggingFace. Small enough for a
 > laptop CPU; llama architecture; byte-level BPE tokenizer.
 
@@ -146,9 +150,9 @@ TinyLlama / Llama-2 (SentencePiece tokenizer, not byte-level BPE), and anything
 non-llama.
 
 **Status — the main architectural blockers are handled:**
-1. ✅ *Tokenizer* — byte-level BPE is extracted from the GGUF and used.
-   (Caveat: the GPT-2 pretokenization regex isn't applied, so prompt encoding
-   may differ slightly from the reference on multi-word text; decoding is exact.)
+1. ✅ *Tokenizer* — byte-level BPE is extracted from the GGUF and used, with the
+   llama-bpe pre-tokenizer regex applied (validated against a Python `regex`
+   reference with 0 mismatches on a 1000-case differential fuzz).
 2. ✅ *RoPE weight permutation* — the loader **un-permutes Q/K rows** back to the
    HF layout on load (llama.cpp permutes them for its interleaved RoPE; this
    engine uses half-split RoPE). Verified byte-exact against the un-permuted
@@ -156,13 +160,37 @@ non-llama.
 3. ✅ *Tied embeddings* — models without a separate `output.weight` (e.g.
    Llama-3.2-1B) fall back to the token embedding for the final projection.
 
-**Remaining caveats for exact parity** (won't stop it running, may affect
-quality): the GPT-2 pretokenizer regex isn't implemented (prompt encoding
-approximate), and Llama-3's RoPE **scaling** (`rope_scaling: llama3`) isn't
-applied, so very long contexts drift. I could not verify against a downloaded
-model here (no network) — that end-to-end check on a real GGUF is yours to run.
+**Remaining caveat for exact parity** (won't stop it running, may affect
+quality): Llama-3's RoPE **scaling** (`rope_scaling: llama3`) isn't applied, so
+very long contexts drift. End-to-end verified on real GGUFs: Q4_0, Q4_K_M, and
+Q8_0 builds of Llama-3.2-1B-Instruct all load, chat correctly, and stop at
+`<|eot_id|>` (see the perplexity table below for measured quality).
 
 ## Benchmarks (this machine)
+
+### Quantization quality (perplexity, lower is better)
+
+**Llama-3.2-1B-Instruct**, first 8 KB of the wikitext-2-raw test set
+(1,855 scored tokens, 512-token windows), 12 threads, AVX2:
+
+| Quant | File size | Perplexity | nats/token |
+|-------|-----------|------------|------------|
+| Q4_0   | 773 MB  | 19.90 | 2.991 |
+| Q4_K_M | 808 MB  | 18.62 | 2.924 |
+| Q8_0   | 1.32 GB | 17.86 | 2.883 |
+
+Q4_K_M closes ~63% of the quality gap between Q4_0 and the near-lossless Q8_0
+baseline for only ~4.5% more bytes — the measured payoff of the K-quant
+per-sub-block scale+min encoding. Reproduce with:
+
+```bat
+llm --model <model.gguf> --perplexity wiki.test.raw
+```
+
+(The number is a subset measurement for laptop-CPU runtimes, not comparable to
+full-corpus figures from GPU rigs; the *relative* ordering is the point.)
+
+### Throughput
 
 Measured on the tiny model (dim=64, 2 layers, vocab=288), 12 threads, AVX2:
 

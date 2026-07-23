@@ -96,6 +96,8 @@ void print_usage() {
         "  --kv-initial N     Protected initial (sink) tokens. Default: 4\n"
         "  --kv-recent N      Protected recent tokens. Default: 64\n"
         "  --kv-window N      Score Sum window. Default: 3\n"
+        "  --perplexity PATH  Score a UTF-8 text file instead of generating:\n"
+        "                     chunked next-token perplexity over --ctx windows.\n"
         "  --no-color         Disable color in status messages.\n"
         "  --help             Show this help.\n");
 }
@@ -108,6 +110,7 @@ struct Args {
     uint32_t kv_budget = 0;   // 0 = full attention; >0 enables Initial-Key Cache
     uint32_t kv_initial = 4, kv_recent = 64, kv_window = 3;
     std::string system;       // optional chat system prompt
+    std::string perplexity;   // text file to score instead of generating
     bool chat = false;        // wrap prompt in the instruct chat template
     bool no_color = false, help = false;
 };
@@ -130,6 +133,7 @@ Result<Args> parse_args(int argc, char** argv) {
         else if (f == "--tokenizer") { if (!(v = need(i))) return usage_error("--tokenizer needs a value"); a.tokenizer = v; }
         else if (f == "--prompt") { if (!(v = need(i))) return usage_error("--prompt needs a value"); a.prompt = v; }
         else if (f == "--spec") { if (!(v = need(i))) return usage_error("--spec needs a value"); a.spec_drafts.push_back(v); }
+        else if (f == "--perplexity") { if (!(v = need(i))) return usage_error("--perplexity needs a value"); a.perplexity = v; }
         else if (f == "--kv-budget") { if (!(v = need(i))) return usage_error("--kv-budget needs a value"); a.kv_budget = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (f == "--kv-initial") { if (!(v = need(i))) return usage_error("--kv-initial needs a value"); a.kv_initial = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (f == "--kv-recent") { if (!(v = need(i))) return usage_error("--kv-recent needs a value"); a.kv_recent = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
@@ -214,6 +218,37 @@ int main(int argc, char** argv) {
         auto s = preflight_memory(model.hp, ctx, weights_bytes,
                                   static_cast<uint64_t>(avail * 0.9));
         if (!s) return fail(s.error());
+    }
+
+    // ---- Perplexity mode: score a text file instead of generating ----
+    if (!args.perplexity.empty()) {
+        std::ifstream pf(args.perplexity, std::ios::binary);
+        if (!pf) return fail(file_error("cannot open " + args.perplexity));
+        std::string text((std::istreambuf_iterator<char>(pf)),
+                         std::istreambuf_iterator<char>());
+        std::vector<int32_t> toks = tok.encode(text, /*add_bos=*/true);
+        std::fprintf(stderr, "perplexity: %zu tokens, windows of %u\n",
+                     toks.size(), ctx);
+        Timer clock;
+        auto pr = perplexity(model, toks, ctx, threads,
+                             [&](uint64_t done, uint64_t total) {
+                                 std::fprintf(stderr,
+                                              "perplexity: %llu/%llu scored\r",
+                                              static_cast<unsigned long long>(done),
+                                              static_cast<unsigned long long>(total));
+                             });
+        if (!pr) return fail(pr.error());
+        const PplResult& r = pr.value();
+        const double secs = clock.seconds();
+        std::fputc('\n', stderr);
+        std::fprintf(stderr, "perplexity: %llu tokens in %.1fs (%.1f tok/s)\n",
+                     static_cast<unsigned long long>(r.n_predicted), secs,
+                     secs > 0 ? static_cast<double>(r.n_predicted) / secs : 0.0);
+        std::printf("ppl = %.4f (nll = %.4f nats/token over %llu tokens)\n",
+                    r.ppl(), r.n_predicted ? r.nll_sum / r.n_predicted : 0.0,
+                    static_cast<unsigned long long>(r.n_predicted));
+        hold_window_if_double_clicked();
+        return 0;
     }
 
     // Encode the prompt. In chat mode, wrap it in the Llama-3 template and stop
