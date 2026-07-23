@@ -136,4 +136,15 @@ uint64_t available_memory_bytes() {
 #endif
 }
 
+bool console_is_own_window() {
+#if defined(_WIN32)
+    // One process attached to the console means it was created for us alone
+    // (Explorer double-click); a shell launch attaches at least two.
+    DWORD pids[2];
+    return GetConsoleProcessList(pids, 2) == 1;
+#else
+    return false;
+#endif
+}
+
 }  // namespace engine

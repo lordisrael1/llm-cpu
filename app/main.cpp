@@ -37,9 +37,23 @@ int exit_code_for(ErrorKind k) {
     return 1;
 }
 
+// Double-click launches (Explorer) get a console that dies with the process,
+// so anything we printed vanishes instantly. Detect that case and hold the
+// window open; launches from an existing terminal are unaffected.
+void hold_window_if_double_clicked() {
+    if (!console_is_own_window()) return;
+    std::fprintf(stderr,
+                 "\nThis is a command-line tool. Open PowerShell in this folder"
+                 " and run, e.g.:\n"
+                 "  .\\llm.exe --model .\\model.gguf --chat --prompt \"Hello\""
+                 " --n 64\n\nPress Enter to close this window...");
+    (void)std::getchar();
+}
+
 int fail(const Error& e) {
     // error: prefix carries the meaning in text (not color alone; ADR-025).
     std::fprintf(stderr, "error: [%s] %s\n", to_string(e.kind), e.message.c_str());
+    hold_window_if_double_clicked();
     return exit_code_for(e.kind);
 }
 
@@ -156,6 +170,7 @@ int main(int argc, char** argv) {
 
     if (args.help || args.model.empty()) {
         print_usage();
+        hold_window_if_double_clicked();
         return args.help ? 0 : 2;
     }
 
@@ -301,5 +316,6 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "stop=%s generated=%zu tokens in %.3fs (%.1f tok/s)\n",
                  to_string(result.reason), gen, secs,
                  secs > 0 ? static_cast<double>(gen) / secs : 0.0);
+    hold_window_if_double_clicked();
     return 0;
 }

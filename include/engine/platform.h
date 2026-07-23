@@ -46,4 +46,10 @@ bool stdout_is_tty();
 // memory preflight (ADR-023).
 uint64_t available_memory_bytes();
 
+// True if this process is the sole owner of its console -- i.e., Windows
+// created the window just for us (double-click from Explorer), so it vanishes
+// the instant we exit. False when launched from an existing terminal, and
+// always false off Windows.
+bool console_is_own_window();
+
 }  // namespace engine
