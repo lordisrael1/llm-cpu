@@ -24,6 +24,21 @@ extensions: min-p sampling, a 3-tier SIMD dispatch (scalar/AVX2/AVX-512), and
   --prompt "Explain what a KV cache is." --n 128
 ```
 
+> **Antivirus note.** `llm.exe` is a new, unsigned open-source binary, so
+> Windows Defender's cloud heuristic may occasionally flag a release download
+> as a false positive (a `...!ml` detection name means a machine-learning
+> guess, not a signature match). The ZIP's `.sha256` file lets you verify the
+> download is exactly what CI built from the public source. If you prefer not
+> to trust a downloaded binary at all — clone the repo and build it yourself
+> in about a minute; the [Build](#build-windows-msvc) section below is the
+> complete recipe, and the resulting exe is identical in function:
+>
+> ```powershell
+> git clone https://github.com/lordisrael1/llm-cpu.git
+> cd llm-cpu
+> tools\build.cmd Release
+> ```
+
 | Supported today | Not yet supported |
 |---|---|
 | Windows x64 (binary release) | macOS / Linux release binaries |
