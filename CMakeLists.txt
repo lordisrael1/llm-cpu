@@ -81,6 +81,11 @@ endif()
 # --- The CLI app (thin; ADR-016) ---
 add_executable(llm app/main.cpp)
 target_link_libraries(llm PRIVATE engine_core)
+# Version metadata (Windows): identifies the exe to users and AV heuristics.
+if(MSVC)
+  enable_language(RC)
+  target_sources(llm PRIVATE app/llm.rc)
+endif()
 
 # --- Tests (no external framework; ADR-017) ---
 enable_testing()
